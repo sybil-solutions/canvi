@@ -7,30 +7,48 @@
 <link rel="stylesheet" href="/_/kit.css">
 <style>
 body { background: var(--ground); }
-#bar { position: sticky; top: 0; z-index: 2; display: flex; overflow-x: auto; scrollbar-width: none; align-items: center; gap: 6px; padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--bg); }
-#bar > * { flex: none; }
-#bar[hidden] { display: none; }
-#status { margin-left: auto; color: var(--muted); font-size: 12px; }
+#bar { position: sticky; top: 0; z-index: 2; display: flex; overflow-x: auto; scrollbar-width: none; align-items: center; gap: 2px; padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--bg); }
+#bar > *, #cells > * { flex: none; }
+#bar[hidden], #cells[hidden], #menu[hidden], #hint[hidden] { display: none; }
+#bar button { min-width: 32px; padding: 0 8px; box-shadow: none; color: var(--muted); }
+#bar button:hover, #bar button.on { color: var(--text); }
+#bar button svg, #menu svg { display: block; margin: auto; }
+#bar select { margin-right: 4px; }
+#bar > i, #cells > i { width: 1px; height: 18px; margin: 0 6px; background: var(--line); }
+#cells { display: flex; align-items: center; gap: 2px; }
+#status { margin-left: auto; padding-left: 12px; color: var(--muted); font-size: 12px; }
 #doc { max-width: 760px; min-height: 80vh; margin: 24px auto; padding: 56px 64px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; outline: none; overflow-wrap: anywhere; font-size: 16px; line-height: 1.65; }
 #doc h1 { font-size: 2em; line-height: 1.15; margin: .2em 0 .5em; } #doc h2 { font-size: 1.4em; margin: 1.4em 0 .4em; } #doc h3 { font-size: 1.1em; margin: 1.2em 0 .3em; }
 #doc p { margin: 0 0 .9em; } #doc img { max-width: 100%; } #doc a { color: inherit; text-underline-offset: 3px; }
-#doc table { border-collapse: collapse; margin: 1em 0; } #doc td, #doc th { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
+#doc ul, #doc ol { margin: 0 0 .9em; padding-left: 26px; } #doc li > ul, #doc li > ol { margin: 0; }
+#doc table { border-collapse: collapse; margin: 1em 0; } #doc td, #doc th { min-width: 72px; border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; } #doc th { background: var(--surface); }
 #doc blockquote { margin: 1em 0; padding-left: 16px; border-left: 3px solid var(--line); color: var(--muted); }
-#doc pre, #doc code { font: 14px/1.5 ui-monospace, monospace; background: var(--surface); border-radius: 4px; } #doc pre { padding: 12px; overflow: auto; } #doc code { padding: 1px 4px; }
+#doc pre, #doc code { font: 14px/1.5 ui-monospace, monospace; background: var(--surface); border-radius: 4px; } #doc pre { padding: 12px; overflow: auto; white-space: pre-wrap; } #doc code { padding: 1px 4px; }
+#doc hr { height: 1px; margin: 1.6em 0; border: 0; background: var(--line); }
+/* A task is a list item with a box in place of its bullet: <li data-todo>, ticked as <li data-todo="done">. The box is drawn here. */
+#doc li[data-todo] { position: relative; list-style: none; }
+#doc li[data-todo]::before { content: ''; position: absolute; left: -25px; top: .32em; width: 15px; height: 15px; box-sizing: border-box; border: 1.5px solid var(--muted); border-radius: 4px; }
+#doc[contenteditable=true] li[data-todo]::before { cursor: pointer; }
+#doc li[data-todo=done]::before { border-color: var(--accent); background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23101010' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.5 5 9l4.5-5.5'/%3E%3C/svg%3E") center / 11px no-repeat; }
+#doc li[data-todo=done] { color: var(--muted); text-decoration: line-through; }
+/* What an empty line could be, shown where the caret is. It is not part of the writing. */
+#hint { position: absolute; z-index: 1; color: var(--muted); opacity: .6; pointer-events: none; white-space: nowrap; }
+#menu { position: absolute; z-index: 3; width: 232px; max-height: min(424px, 70vh); overflow-y: auto; padding: 6px; border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line), 0 12px 32px rgba(0, 0, 0, .5); }
+#menu button { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 8px; box-shadow: none; color: var(--muted); text-align: left; }
+#menu button svg { margin: 0; flex: none; }
+#menu button span { flex: 1; } #menu button kbd { font: inherit; font-size: 12px; opacity: .6; }
+#menu button.on { color: var(--text); background: rgba(255, 255, 255, .06); }
 @media (max-width: 720px) { #doc { margin: 0; padding: 24px 18px; border: 0; } }
 @media print { #bar { display: none; } #doc { margin: 0; border: 0; } }
-.preview #bar, .preview #panel { display: none; }
+.preview #bar, .preview #hint, .preview #menu, #doc:not([contenteditable=true]) ~ #hint { display: none; }
 </style>
 </head>
 <body>
-<div id="bar" hidden>
-  <select id="block" title="Paragraph style"><option value="p">Text<option value="h1">Title<option value="h2">Heading<option value="h3">Subheading<option value="blockquote">Quote<option value="pre">Code</select>
-  <button data-cmd="bold" title="Bold"><b>B</b></button><button data-cmd="italic" title="Italic"><i>I</i></button>
-  <button data-cmd="insertUnorderedList">• List</button><button data-cmd="insertOrderedList">1. List</button>
-  <button id="link">Link</button><button id="image">Image</button><input id="file" type="file" accept="image/*" hidden>
-  <span id="status"></span>
-</div>
+<div id="bar" hidden><span id="status"></span></div>
 <article id="doc"></article>
+<div id="hint" hidden></div>
+<div id="menu" hidden></div>
+<input id="file" type="file" accept="image/*" multiple hidden>
 <script src="app.js"></script>
 </body>
 </html>

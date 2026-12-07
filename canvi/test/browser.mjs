@@ -97,7 +97,10 @@ export async function launch() {
       waitForFrame: (expr, ms) => until('frame: ' + expr, async () => evalIn(frameSession(), expr), ms),
       screenshot: async file => writeFileSync(file, Buffer.from((await send('Page.captureScreenshot', { format: 'png' }, sessionId)).data, 'base64')),
       resize: (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: width < 600 }, sessionId),
-      key: async k => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, text: type === 'keyDown' ? k : undefined }, sessionId) }, // a real keystroke, wherever the keyboard is
+      key: async k => { // a real keystroke, wherever the keyboard is: a character, or a key by its name
+        const [code, text] = { Enter: [13, '\r'], Tab: [9, '\t'], Backspace: [8], ArrowDown: [40], Escape: [27] }[k] || [undefined, k]
+        for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: code && k, windowsVirtualKeyCode: code, text: type === 'keyDown' ? text : undefined }, sessionId)
+      },
       downloads: dir => send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir }), // where a saved file lands
       send: (method, params) => send(method, params, sessionId),
       close: () => send('Target.closeTarget', { targetId }),

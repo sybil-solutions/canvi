@@ -82,6 +82,7 @@
       publish: html => call('artifact', 'write', { 'index.html': html }, { reload: true }),
       write: (files, opts) => call('artifact', 'write', files, { base: opts?.base, reload: false }),
       read: path => call('artifact', 'read', path),
+      rename: title => call('artifact', 'rename', title),
       info: () => call('artifact', 'info'),
       onVersion: fn => (call('artifact', 'live'), on(ev => ev.type === 'version', fn)),
     },

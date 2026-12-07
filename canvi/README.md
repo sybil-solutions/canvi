@@ -25,7 +25,7 @@ Nine things, and everything else is made of them:
 Five types ship with it. Each is a page of its own, using the same API as any
 published page: `design` (artboards, edited in place), `slides` (the design
 editor with a `base` file and its own instructions, nothing else), `doc` (one
-HTML fragment, typed in place), `sheet` and `whiteboard` (rows and shapes kept
+HTML fragment, written in place in a rich-text editor), `sheet` and `whiteboard` (rows and shapes kept
 as Docs, so several people edit at once).
 
 There is one HTTP API. The command line, the web page and the code inside a
