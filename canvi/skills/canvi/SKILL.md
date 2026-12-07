@@ -127,7 +127,7 @@ unchanged. `db` has `doc(path)` with `get`, `set`, `update`, `delete`,
 `limit`, `get`, `onSnapshot`. Viewers need the `interact` role to write.
 
 With `--caps artifact` a page can save itself: `(await canvi.use('artifact'))`
-has `publish(html)`, `write({path: text | null}, {base})`, `read(path)`,
+has `publish(html)`, `write({path: text | null}, {base})`, `read(path)`, `rename(title)`,
 `info()` and `onVersion(fn)`.
 
 ## Sharing
@@ -141,6 +141,8 @@ when asked.
 
 A plain page is yours to write. When the person should be able to change the
 thing themselves, start from a type instead. Each comes with its own editor.
+A person can also start one without you, from **New** in the sidebar, so an
+artifact of a type may hold work you have not seen: read it before you write.
 
 | For | Type | The person can |
 |---|---|---|

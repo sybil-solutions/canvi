@@ -555,6 +555,9 @@ func (sv *Server) content(w http.ResponseWriter, r *http.Request) {
 	if p == "" {
 		p = "index.html"
 	}
+	// An opaque origin needs this to fetch its own files, and to be told that
+	// one is not there yet: an editor opened on something new has nothing to read.
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	f, has := files[p]
 	if err != nil || !has {
 		http.Error(w, "not found", 404)
@@ -574,7 +577,6 @@ func (sv *Server) content(w http.ResponseWriter, r *http.Request) {
 	if content {
 		h.Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
 	}
-	h.Set("Access-Control-Allow-Origin", "*") // an opaque origin needs this to fetch its own files
 	h.Set("Cross-Origin-Resource-Policy", "cross-origin")
 	h.Set("Cache-Control", "no-store")
 	ct := mime.TypeByExtension(path.Ext(p))

@@ -845,6 +845,64 @@ await test('document: an agent publishes it, a person edits it in place, each se
   await p.close()
 })
 
+await test('every type opens empty: what a person starts from New is ready to be worked in, with nothing published to it', async () => {
+  const ready = { doc: `document.getElementById('doc').isContentEditable && !document.getElementById('bar').hidden`, sheet: `!!document.querySelector('thead')`, whiteboard: `!document.getElementById('bar').hidden`,
+    design: `/^Saved · v1/.test(document.getElementById('status').textContent)`, slides: `/^Saved · v1/.test(document.getElementById('status').textContent)` }
+  for (const [type, expr] of Object.entries(ready)) {
+    const id = idOf(canvi(['new', type, '--title', 'Empty ' + type]))
+    const { src } = await (await http('GET', `/api/a/${id}/view`)).json()
+    const missing = await fetch(url + src.replace('index.html', 'project/nothing-yet'))
+    assert.equal(missing.status + ' ' + missing.headers.get('access-control-allow-origin'), '404 *') // a page with no origin is told a file is not there, not left with a failed request
+    const p = await browser.open(`${url}/a/${id}`)
+    await p.waitForFrame(expr)
+    assert.deepEqual(p.logs.filter(l => /EXCEPTION/.test(l)), [])
+    await p.close()
+  }
+})
+
+await test('document: a person starts one from New and writes it by hand: marks at the start of a line, the / menu, a table, tasks, pasted text; its name follows its title', async () => {
+  const p = await browser.open(url + '/?type=doc')
+  await p.waitFor(`document.querySelector('.list header button:not(.toggle)')?.textContent === 'New doc'`)
+  await p.eval(`document.querySelector('.list header button:not(.toggle)').click()`)
+  await p.waitForFrame(`document.activeElement?.id === 'doc' && document.hasFocus() && !document.getElementById('bar').hidden`) // it opens with the keyboard in it
+  const id = await p.eval(`location.pathname.split('/').pop()`), saved = () => canvi(['get', id, 'project/doc.html'])
+  const type = async text => { for (const part of text.split(/(<[A-Z]\w+>)/)) for (const k of /^<[A-Z]\w+>$/.test(part) ? [part.slice(1, -1)] : part) await p.key(k) }
+  await p.waitForFrame(`document.getElementById('hint').textContent === 'Title'`) // an empty line says what it could be
+  await type('Launch plan<Enter>We ship on **Friday**, with `canvi`.<Enter>## Steps<Enter>- one<Enter>two<Enter><Enter>[] check it<Enter><Enter>> said so<Enter><Enter>```<Enter>x = 1<Enter>y = 2<Enter><Enter>---<Enter>/tab')
+  await p.waitForFrame(`!document.getElementById('menu').hidden && document.querySelectorAll('#menu button').length === 1`) // "/tab" leaves one thing to choose
+  await type('<Enter>Step<Tab>Owner<Tab><Tab><Tab><Tab><Tab><Tab><Tab><Tab>last')
+  await until('the writing, saved', async () => /<td>last<\/td>/.test(saved()))
+  assert.match(saved(), /^<h1>Launch plan<\/h1><p>We ship on <b>Friday<\/b>, with <code>canvi<\/code>\.<\/p><h2>Steps<\/h2><ul><li>one<\/li><li>two<\/li><li data-todo="">check it<\/li><\/ul><blockquote>said so<\/blockquote><pre>x = 1\ny = 2<\/pre><hr><table><tbody><tr><th>Step<\/th><th>Owner<\/th><th><br><\/th><\/tr>/)
+  assert.equal(saved().match(/<tr>/g).length, 4) // Tab in the last cell made a fourth row
+  assert.doesNotMatch(saved(), /​|style=|<span/)
+  // the document is named after its title, here and in the list, until someone names it by hand
+  await until('the name', async () => /^title: Launch plan$/m.test(canvi(['get', id])))
+  await p.waitFor(`document.querySelector('.title').value === 'Launch plan' && [...document.querySelectorAll('.side .menu a.on')].some(a => a.textContent === 'Launch plan')`)
+  // a task is ticked by its box; the bar adds a column to the table the caret is in
+  await p.frame(`(() => { const li = document.querySelector('li[data-todo]'), r = li.getBoundingClientRect(); li.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: r.left - 18, clientY: r.top + 10 })) })()`)
+  await p.waitForFrame(`!document.getElementById('cells').hidden`)
+  await p.frame(`document.querySelector('[data-cell="col+"]').click()`)
+  await until('the tick and the column', async () => /<li data-todo="done">check it<\/li>/.test(saved()) && saved().match(/<th>/g).length === 4)
+  // pasted: Markdown becomes the document it describes, and rich text from elsewhere keeps its structure and nothing else
+  const paste = data => p.frame(`(() => { const d = document.getElementById('doc'), dt = new DataTransfer(); for (const [k, v] of Object.entries(${JSON.stringify(data)})) dt.setData(k, v); getSelection().collapse(d.lastElementChild, 0); d.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })) })()`)
+  await paste({ 'text/plain': '## From an agent\n\nIt is **done**, see [the log](https://example.com/log).\n\n- [x] built\n- [ ] shipped\n\n| A | B |\n|---|---|\n| 1 | 2 |\n' })
+  await until('the Markdown', async () => /<h2>From an agent<\/h2><p>It is <b>done<\/b>, see <a href="https:\/\/example.com\/log">the log<\/a>\.<\/p><ul><li data-todo="done">built<\/li><li data-todo="">shipped<\/li><\/ul><table><tbody><tr><th>A<\/th><th>B<\/th><\/tr><tr><td>1<\/td><td>2<\/td><\/tr><\/tbody><\/table>/.test(saved()))
+  await paste({ 'text/html': '<h2 style="color:red" class="x" onclick="alert(1)">From a site</h2><div><span style="font-weight:700">Heavy</span> <a href="javascript:alert(1)">bad</a> <a href="https://example.com/" onclick="x()">good</a></div><script>alert(1)</script><img src="https://example.com/x.png">', 'text/plain': 'x' })
+  await until('the rich text', async () => /<h2>From a site<\/h2><p><b>Heavy<\/b> bad <a href="https:\/\/example.com\/">good<\/a><\/p>/.test(saved()))
+  assert.doesNotMatch(saved(), /onclick|javascript:|<script|<img|class=|style=/)
+  const retitle = t => p.frame(`(() => { const d = document.getElementById('doc'); d.querySelector('h1').textContent = ${JSON.stringify(t)}; d.dispatchEvent(new Event('input')) })()`)
+  await retitle('Launch plan B')
+  await until('the name, again', async () => /^title: Launch plan B$/m.test(canvi(['get', id])))
+  // named by hand, it keeps that name whatever its title becomes
+  await p.eval(`(() => { const t = document.querySelector('.title'); t.value = 'Q4 launch'; t.dispatchEvent(new Event('change')) })()`)
+  await until('the hand-given name', async () => /^title: Q4 launch$/m.test(canvi(['get', id])))
+  await retitle('Launch plan, revised')
+  await until('the new title, saved', async () => /Launch plan, revised/.test(saved()))
+  await sleep(500)
+  assert.match(canvi(['get', id]), /^title: Q4 launch$/m)
+  await p.close()
+})
+
 await test('sheet: rows are documents; formulas compute; a person and an agent fill it in together', async () => {
   const id = idOf(canvi(['new', 'sheet', '--title', 'Trip budget']))
   canvi(['doc', 'set', id, 'meta/sheet', '{"cols":["Item","Cost","Qty","Total"]}'])
@@ -991,7 +1049,7 @@ await test('the shell: the sidebar filters and creates, items on screen are prev
   await p.eval(`(() => { const c = Object.assign(document.createElement('canvas'), { width: 2400, height: 600 }); c.getContext('2d').fillRect(0, 0, 2400, 600); c.toBlob(b => { const dt = new DataTransfer(); dt.items.add(new File([b], 'mine.png', { type: 'image/png' })); const f = document.querySelector('.side input[type=file]'); f.files = dt.files; f.dispatchEvent(new Event('change')) }) })()`)
   await p.waitFor(`getComputedStyle(document.querySelector('.cover i')).backgroundImage.startsWith('url("data:image/jpeg') && !!document.querySelector('.tile[title="Your picture"].on')`)
   await p.eval(`document.querySelector('.tile[title=Fresco]').click()`)
-  await p.eval(`document.querySelector('.side .sheet input').value = 'Made by hand'; [...document.querySelectorAll('.side .sheet button')].find(b => b.textContent === 'Whiteboard').click()`)
+  await p.eval(`document.querySelector('.side .sheet input').value = 'Made by hand'; [...document.querySelectorAll('.side .sheet button')].find(b => b.textContent.startsWith('Whiteboard')).click()`)
   await p.waitFor(`location.pathname.startsWith('/a/') && document.querySelector('.title')?.value === 'Made by hand'`)
   await p.eval(`(() => { const t = document.querySelector('.title'); t.value = 'Renamed by hand'; t.dispatchEvent(new Event('change')) })()`)
   await p.waitFor(`[...document.querySelectorAll('.side .menu a.on')].some(a => a.textContent === 'Renamed by hand')`)

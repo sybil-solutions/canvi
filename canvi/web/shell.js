@@ -46,7 +46,7 @@ const ago = t => {
 const kind = a => a.type || 'page'
 const side = $('aside', { className: 'side' }), main = $('div', { className: 'main' })
 fill(document.getElementById('app'), side, main)
-let me, stop = () => {}
+let me, stop = () => {}, fresh // the id of what this person just made: it opens ready to be typed in
 
 // ---- the look, remembered by this browser: the sidebar and the picture across the top of the list
 
@@ -148,22 +148,24 @@ async function drawSide(current) {
   const all = (await api('GET', '/a')).sort((x, y) => (x.updated < y.updated ? 1 : -1))
   const types = all.filter(a => a.type === 'type').sort((x, y) => (x.id < y.id ? -1 : 1)), list = all.filter(a => a.type !== 'type')
   const filter = current ? null : new URLSearchParams(location.search).get('type') || ''
-  const name = $('input', { placeholder: 'Name' })
+  const name = $('input', { placeholder: 'Name', onkeydown: e => e.key === 'Enter' && name.nextSibling.querySelector('button')?.click() })
   const link = (href, on, text, count) => $('a', { href, className: on ? 'on' : '', onclick: nav }, $('span', { textContent: text }), count != null && $('span', { className: 'dim', textContent: count }))
   const filters = [['', 'All', list.length], ['page', 'Pages', list.filter(a => !a.type).length], ...types.map(t => [t.id, t.title, list.filter(a => a.type === t.id).length])]
   fill(side,
     $('div', { className: 'brand' }, $('a', { className: 'logo', href: '/', onclick: nav }, $('i'), 'Canvi'), toggle()),
     $('details', { className: 'pop' }, $('summary', { className: 'go', textContent: 'New' }),
-      $('div', { className: 'sheet' }, name, $('div', { className: 'menu' }, types.map(t => $('button', { textContent: t.title, onclick: async () =>
-        go('/a/' + (await api('POST', '/a', { title: name.value.trim() || 'Untitled ' + t.title.toLowerCase(), type: t.id })).artifact.id) }))))),
+      $('div', { className: 'sheet' }, name, $('div', { className: 'menu' }, types.map(t => $('button', { onclick: () => create(t, name.value) }, $('span', { textContent: t.title }), $('span', { className: 'dim', textContent: FOR[t.id] })))))),
     $('div', { className: 'scroll' },
       $('nav', { className: 'menu' }, filters.map(([f, text, n]) => link(f ? '/?type=' + f : '/', f === filter, text, n))),
       list.length > 0 && $('div', { className: 'label', textContent: 'Recent' }),
       $('nav', { className: 'menu' }, list.slice(0, 8).map(a => link('/a/' + a.id, a.id === current, a.title)))),
     backdrop(),
     $('div', { className: 'me dim hush', textContent: me.login, title: 'Signed in through Tailscale' }))
-  return { list, label: filters.find(f => f[0] === filter)?.[1] || filter, filter }
+  return { list, label: filters.find(f => f[0] === filter)?.[1] || filter, filter, type: types.find(t => t.id === filter) }
 }
+// What a person starts by hand: each type opens in its own editor, empty.
+const FOR = { doc: 'Writing', sheet: 'Tables', slides: 'A deck', whiteboard: 'Sketching', design: 'Screens' }
+const create = async (t, title = '') => go('/a/' + (fresh = (await api('POST', '/a', { title: title.trim() || 'Untitled ' + t.title.toLowerCase(), type: t.id })).artifact.id))
 
 function nav(e) {
   e.preventDefault()
@@ -219,7 +221,7 @@ const reads = (id, view, role) => ({
       const a = await api('GET', '/a/' + id)
       return { id, title: a.title, version: a.head, role: role(), type: a.type || 'page', files: a.files || {} }
     },
-    write: refuse, live: () => {},
+    write: refuse, rename: refuse, live: () => {},
   },
   user: { me: () => ({ id: me.login, name: me.login.split('@')[0], email: me.login, role: role(), isOwner: role() === 'owner', canEdit: role() === 'edit' || role() === 'owner' }) },
 })
@@ -246,7 +248,7 @@ function serve(frame, bridge, other = () => {}) {
 
 // ---- gallery
 
-function gallery({ list, label, filter }) {
+function gallery({ list, label, filter, type }) {
   document.title = 'Canvi'
   const shown = list.filter(a => !filter || kind(a) === filter), page = $('main', { className: 'list' }), live = new Map(), line = []
   // Each item is shown as itself: its page, small, alive, and unable to change anything.
@@ -278,12 +280,12 @@ function gallery({ list, label, filter }) {
   stop = () => (eye.disconnect(), live.forEach(f => f()))
   fill(page,
     cover(),
-    $('header', {}, toggle(), $('h1', { textContent: label }), $('span', { className: 'dim', textContent: shown.length || '' })),
+    $('header', {}, toggle(), $('h1', { textContent: label }), $('span', { className: 'dim grow', textContent: shown.length || '' }), type && $('button', { textContent: 'New ' + type.title.toLowerCase(), onclick: () => create(type) })),
     $('div', { className: 'items' }, shown.map(a => $('a', { className: 'item', href: '/a/' + a.id, onclick: nav },
       preview(a),
       $('b', { textContent: a.title }),
       $('span', { className: 'dim', textContent: `${kind(a)} · ${ago(a.updated)} · ${a.owner === me.login ? (a.access === 'tailnet' ? 'shared with the tailnet' : 'private') : 'from ' + a.owner.split('@')[0]}` })))),
-    !shown.length && $('p', { className: 'empty', textContent: list.length ? 'Nothing of this kind yet.' : 'Nothing here yet. An agent publishes with: canvi publish page.html' }))
+    !shown.length && $('p', { className: 'empty', textContent: type ? 'Nothing of this kind yet.' : 'Nothing here yet. Start something with New, or have an agent publish: canvi publish page.html' }))
   fill(main, page)
 }
 
@@ -315,7 +317,7 @@ async function viewer(id) {
   let view, versions = [], threads = [], seen = 0, live = false, railOpen = false, anchor = '', here = [], link = '', saving
   const own = new Set() // versions this page wrote without asking for a reload
   const canEdit = () => a.role === 'edit' || a.role === 'owner'
-  const frame = $('iframe', { className: 'frame', sandbox: 'allow-scripts allow-forms allow-modals allow-downloads', allow: 'fullscreen', title: a.title })
+  const frame = $('iframe', { className: 'frame', sandbox: 'allow-scripts allow-forms allow-modals allow-downloads', allow: 'fullscreen', title: a.title, onload: () => frame.src && fresh === id && (frame.blur(), frame.focus()) }) // once its page is in it, not while it is still blank
   // The title is built once so that a redraw of the bar never interrupts typing in it.
   const title = $('input', { className: 'title', 'aria-label': 'Title', onchange: async () => {
     if (title.value.trim()) await api('PATCH', '/a/' + id, { title: title.value.trim() })
@@ -356,6 +358,7 @@ async function viewer(id) {
       if (!opt.reload) own.add(seen)
       return { version: seen, files: r.version.files }
     },
+    rename: async title => void (await api('PATCH', '/a/' + id, { title: String(title).trim().slice(0, 200) || a.title })),
     live: () => void (live = true),
   })
   const unserve = serve(frame, bridge, m => {
@@ -375,7 +378,9 @@ async function viewer(id) {
     if (ev.type === 'here') return (here = ev.data.filter(l => l !== me.login)), drawBar()
     if (ev.type === 'doc' && ev.data.path.startsWith('_comments/')) return loadThreads()
     if (ev.type === 'doc') return post({ canvi: 'event', event: ev })
+    const was = a.title
     a = await api('GET', '/a/' + id)
+    if (a.title !== was) drawSide(id) // renamed, from here or by its own page
     if (ev.type !== 'version') return drawBar()
     versions = await api('GET', `/a/${id}/v`)
     drawBar()

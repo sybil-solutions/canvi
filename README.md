@@ -16,6 +16,11 @@ your Tailscale identity is your login.
 - **Five built-in kinds** besides plain pages: `design` (artboards you select,
   restyle and retype in place), `slides`, `doc`, `sheet` (with formulas) and
   `whiteboard`. Several people, and agents, can work in one at once.
+- **Start one yourself.** **New** in the sidebar makes any of the five, empty,
+  in its own editor. A doc is written like any document: a bar for styles,
+  lists, tasks, tables, pictures and links; `/` for the same from the
+  keyboard; `# `, `- `, `[] `, `**bold**` as in Markdown; and pasted Markdown
+  or rich text becomes clean document structure.
 - **Comments that reach the agent.** Point at something on the page, write a
   comment, press **Send to agent**. It arrives in the agent session that
   published the page, as that session's next turn.
