@@ -20,7 +20,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -37,6 +39,7 @@ const (
 	maxFile  = 16 << 20 // one file
 	maxFiles = 512      // one version
 	maxDoc   = 1 << 20
+	maxText  = 256 << 10 // what a search reads of one artifact
 )
 
 var (
@@ -72,16 +75,18 @@ type Sub struct {
 }
 
 type Meta struct {
-	ID      string            `json:"id"`
-	Title   string            `json:"title"`
-	Owner   string            `json:"owner"`
-	Access  string            `json:"access"` // "private" or "tailnet"
-	Grants  map[string]string `json:"grants,omitempty"`
-	Type    string            `json:"type,omitempty"`
-	Head    int               `json:"head"`
-	Subs    []Sub             `json:"subs,omitempty"`
-	Created time.Time         `json:"created"`
-	Updated time.Time         `json:"updated"`
+	ID       string            `json:"id"`
+	Title    string            `json:"title"`
+	Owner    string            `json:"owner"`
+	Access   string            `json:"access"` // "private" or "tailnet"
+	Grants   map[string]string `json:"grants,omitempty"`
+	Type     string            `json:"type,omitempty"`
+	Folder   string            `json:"folder,omitempty"`   // where its owner keeps it; a folder is this name and nothing more
+	Archived bool              `json:"archived,omitempty"` // out of the list, and still found by a search
+	Head     int               `json:"head"`
+	Subs     []Sub             `json:"subs,omitempty"`
+	Created  time.Time         `json:"created"`
+	Updated  time.Time         `json:"updated"`
 }
 
 type Doc struct {
@@ -109,11 +114,12 @@ type Store struct {
 	evs   []Event
 	log   *os.File
 	subs  map[chan Event]string // each reader, and "artifact/login" if it is a person viewing one
+	text  map[string][2]string  // what a search reads of each artifact, until it changes
 	subMu sync.Mutex
 }
 
 func Open(dir string) (*Store, error) {
-	s := &Store{dir: dir, subs: map[chan Event]string{}}
+	s := &Store{dir: dir, subs: map[chan Event]string{}, text: map[string][2]string{}}
 	for _, d := range []string{"blobs", "a"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			return nil, err
@@ -456,6 +462,78 @@ func (s *Store) PutDoc(id, p string, data json.RawMessage, ifv int, merge bool, 
 	return d, err
 }
 
+// ---- search
+
+var textRe = regexp.MustCompile(`(?i)\.(html?|md|txt|json|csv)$`)
+
+// prose is an HTML file without its markup: no tags, and no style sheets.
+func prose(s string) string {
+	var b strings.Builder
+	for {
+		i := strings.IndexByte(s, '<')
+		if i < 0 {
+			break
+		}
+		b.WriteString(s[:i] + " ")
+		end := ">"
+		if s = s[i:]; len(s) > 6 && strings.EqualFold(s[:6], "<style") {
+			end = "</style>"
+		}
+		j := strings.Index(s, end)
+		if j < 0 {
+			break
+		}
+		s = s[j+len(end):]
+	}
+	return html.UnescapeString(b.String() + s)
+}
+
+// Text is what a search reads of an artifact: the words in its own files and
+// in the documents every viewer may read, as written and in lower case. It is
+// read once and kept until the artifact changes.
+func (s *Store) Text(id string) (string, string) {
+	s.mu.RLock() // every change is made under the lock, so none lands between the reading and the keeping
+	defer s.mu.RUnlock()
+	s.subMu.Lock()
+	t, ok := s.text[id]
+	s.subMu.Unlock()
+	if ok {
+		return t[0], t[1]
+	}
+	var b strings.Builder
+	if m, err := s.Meta(id); err == nil {
+		v, _ := s.Version(id, m.Head)
+		for _, p := range slices.Sorted(maps.Keys(v.Files)) {
+			if f := v.Files[p]; textRe.MatchString(p) && f.Size <= maxDoc && b.Len() < maxText {
+				raw, _ := os.ReadFile(s.BlobPath(f.Hash))
+				if strings.Contains(strings.ToLower(path.Ext(p)), "htm") {
+					raw = []byte(prose(string(raw)))
+				}
+				b.WriteString(string(raw) + "\n")
+			}
+		}
+	}
+	root := filepath.Join(s.adir(id), "d")
+	filepath.WalkDir(root, func(p string, e os.DirEntry, err error) error {
+		var d Doc
+		if rel, _ := filepath.Rel(root, p); err != nil {
+			return nil
+		} else if e.IsDir() && (strings.HasPrefix(rel, "_") || rel == "users") {
+			return filepath.SkipDir // the system's collections, and what each person keeps to themselves
+		} else if !e.IsDir() && b.Len() < maxText && readJSON(p, &d) == nil {
+			b.WriteString(string(d.Data) + "\n")
+		}
+		return nil
+	})
+	said := strings.Join(strings.Fields(b.String()), " ")
+	said = strings.ToValidUTF8(said[:min(len(said), maxText)], "")
+	t = [2]string{said, strings.ToLower(said)}
+	s.subMu.Lock()
+	s.text[id] = t
+	s.subMu.Unlock()
+	return t[0], t[1]
+}
+
 // ---- events
 
 func (s *Store) emit(e Event) {
@@ -463,6 +541,7 @@ func (s *Store) emit(e Event) {
 	defer s.subMu.Unlock()
 	e.Seq, e.Time = len(s.evs)+1, time.Now().UTC()
 	s.evs = append(s.evs, e)
+	delete(s.text, e.A)
 	if b, err := json.Marshal(e); err == nil {
 		s.log.Write(append(b, '\n'))
 	}

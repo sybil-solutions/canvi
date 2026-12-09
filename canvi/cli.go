@@ -25,12 +25,14 @@ import (
 
 const usage = `canvi: publish pages to the tailnet canvas, and work with them
 
-  publish <file|dir> [--id ID] [--title T] [--msg M] [--caps db,user,artifact]
+  publish <file|dir> [--id ID] [--title T] [--folder F] [--msg M] [--caps db,user,artifact]
           [--file dest=src]... [--copy dest=ID[@N]:path]... [--rm path]... [--replace] [--force]
   edit <id> <path> --old TEXT --new TEXT [--all]     change text in one file
-  new <type> --title T                              create from a type (see: canvi ls --types)
+  new <type> --title T [--folder F]                 create from a type (see: canvi ls --types)
   get <id> [path] [--v N] [--dir DIR]               show, print one file, or pull all files
-  ls [--types]      log <id>      restore <id> <n>      rm <id> --yes
+  ls [--q WORDS] [--folder F] [--archived] [--types]   list, or find by name and by what a page says
+  mv <id> <folder>      archive <id> [--undo]       file in a folder ("" for none), or put away
+  log <id>      restore <id> <n>      rm <id> --yes
   share <id> [--access private|tailnet] [--grant login=role]... [--revoke login]...
   doc ls|get|set|update|rm <id> <path> [json] [--if N]
   doc load <id> <collection> <file.json>            write many: {"docId": {...}, ...}
@@ -134,7 +136,7 @@ func (c *client) do(method, path string, body io.Reader, out any, hdr ...string)
 
 // parse splits arguments into positionals and --flags. Flags may repeat.
 func parse(args []string) ([]string, map[string][]string) {
-	bools := map[string]bool{"force": true, "replace": true, "all": true, "yes": true, "types": true}
+	bools := map[string]bool{"force": true, "replace": true, "all": true, "yes": true, "types": true, "archived": true, "undo": true}
 	var pos []string
 	fl := map[string][]string{}
 	for i := 0; i < len(args); i++ {
@@ -215,7 +217,7 @@ func main() {
 			Artifact     view
 			Instructions string
 		}
-		body, _ := json.Marshal(map[string]string{"title": first(fl, "title"), "type": arg(0)})
+		body, _ := json.Marshal(map[string]string{"title": first(fl, "title"), "type": arg(0), "folder": first(fl, "folder")})
 		must(0, c.do("POST", "/api/a", bytes.NewReader(body), &out))
 		c.seen(out.Artifact.ID, out.Artifact.Head)
 		fmt.Printf("id: %s\nversion: %d\nurl: %s\n\n%s", out.Artifact.ID, out.Artifact.Head, out.Artifact.URL, out.Instructions)
@@ -223,12 +225,35 @@ func main() {
 		newClient().get(arg(0), pos[1:], fl)
 	case "ls":
 		var list []view
-		must(0, newClient().do("GET", "/api/a", nil, &list))
+		q := url.Values{"q": fl["q"], "folder": fl["folder"]}
+		if fl["archived"] != nil {
+			q.Set("archived", "1")
+		}
+		must(0, newClient().do("GET", "/api/a?"+q.Encode(), nil, &list))
 		for _, a := range list {
 			if (a.Type == "type") == (fl["types"] != nil) {
-				fmt.Printf("%-14s v%-4d %-8s %-10s %s\n", a.ID, a.Head, plain(a.Type), a.Updated.Format("2006-01-02"), plain(a.Title))
+				in := "" // where it is kept, and why a search found it
+				if a.Folder != "" {
+					in = "  [" + plain(a.Folder) + "]"
+				}
+				if a.Archived {
+					in += "  (archived)"
+				}
+				if a.Found != "" {
+					in += "\n" + strings.Repeat(" ", 15) + plain(a.Found)
+				}
+				fmt.Printf("%-14s v%-4d %-8s %-10s %s%s\n", a.ID, a.Head, plain(a.Type), a.Updated.Format("2006-01-02"), plain(a.Title), in)
 			}
 		}
+	case "mv", "archive":
+		in := map[string]any{"folder": strings.Join(pos[min(1, len(pos)):], " ")}
+		if os.Args[1] == "archive" {
+			in = map[string]any{"archived": fl["undo"] == nil}
+		}
+		var a view
+		body, _ := json.Marshal(in)
+		must(0, newClient().do("PATCH", "/api/a/"+arg(0), bytes.NewReader(body), &a))
+		fmt.Printf("id: %s\nfolder: %s\narchived: %v\n", a.ID, plain(a.Folder), a.Archived)
 	case "log":
 		var vs []Version
 		must(0, newClient().do("GET", "/api/a/"+arg(0)+"/v", nil, &vs))
@@ -354,11 +379,17 @@ func (c *client) publish(src string, fl map[string][]string) {
 			title = filepath.Base(src)
 		}
 		var out struct{ Artifact view }
-		body, _ := json.Marshal(map[string]string{"title": title})
+		body, _ := json.Marshal(map[string]string{"title": title, "folder": first(fl, "folder")})
 		must(0, c.do("POST", "/api/a", bytes.NewReader(body), &out))
 		id = out.Artifact.ID
-	} else if t := first(fl, "title"); t != "" {
-		body, _ := json.Marshal(map[string]string{"title": t})
+	} else if fl["title"] != nil || fl["folder"] != nil {
+		in := map[string]string{}
+		for _, k := range []string{"title", "folder"} {
+			if v := first(fl, k); v != "" {
+				in[k] = v
+			}
+		}
+		body, _ := json.Marshal(in)
 		must(0, c.do("PATCH", "/api/a/"+id, bytes.NewReader(body), nil))
 	}
 	q := url.Values{"msg": fl["msg"], "rm": fl["rm"], "copy": fl["copy"]}

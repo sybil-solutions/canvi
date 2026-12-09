@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 //go:embed web types skills
@@ -235,6 +236,7 @@ type view struct {
 	URL   string          `json:"url"`
 	Caps  []string        `json:"caps"`
 	Files map[string]File `json:"files,omitempty"`
+	Found string          `json:"found,omitempty"` // in a search: where in its text the words were
 }
 
 // show is an artifact as one person may see it. Who else it is shared with is
@@ -262,14 +264,88 @@ func (sv *Server) show(m *Meta, login string, files bool) view {
 	return v
 }
 
+// list answers with what a person may see, newest first, narrowed by q (words
+// to find: in names first, then in what the artifacts say), type, folder and
+// archived=1. What is archived is left out unless it is asked for or searched
+// for. With limit (and offset) the answer is one page of that list and what a
+// sidebar counts: {items, total, kinds, folders, archived}.
 func (sv *Server) list(w http.ResponseWriter, r *http.Request, c *ctx) {
-	out := []view{}
+	q := r.URL.Query()
+	words, paged := strings.Fields(strings.ToLower(q.Get("q"))), q.Has("limit")
+	kinds, folders, archived := map[string]int{"page": 0}, map[string]int{}, 0
+	var named, said []*Meta // the words are in its name, or only in what it says
+	found := map[string]string{}
+each:
 	for _, m := range sv.st.List() {
-		if role(m, c.login) > 0 {
-			out = append(out, sv.show(m, c.login, false))
+		if role(m, c.login) == 0 {
+			continue
+		}
+		k := m.Type
+		if k == "" {
+			k = "page"
+		}
+		switch {
+		case k == "type":
+			kinds[m.ID] += 0 // a kind with nothing of it yet is still one a person can start
+		case m.Archived:
+			archived++
+		default:
+			if kinds[k]++; m.Folder != "" {
+				folders[m.Folder]++
+			}
+		}
+		if (q.Has("type") && k != q.Get("type")) || (!q.Has("type") && paged && k == "type") || (q.Has("folder") && m.Folder != q.Get("folder")) ||
+			(m.Archived != (q.Get("archived") == "1") && (len(words) == 0 || q.Has("archived"))) {
+			continue
+		}
+		name := strings.ToLower(m.Title + "\n" + m.Folder + "\n" + m.ID)
+		for _, w := range words {
+			if strings.Contains(name, w) {
+				continue
+			}
+			text, low := sv.st.Text(m.ID)
+			i := strings.Index(low, w)
+			if i < 0 {
+				continue each
+			}
+			if len(text) != len(low) { // lower case of another length: the places no longer line up
+				text = low
+			}
+			if from, to := max(0, i-60), min(len(text), i+len(w)+90); found[m.ID] == "" {
+				found[m.ID] = "…" + strings.ToValidUTF8(text[from:to], "") + "…"
+			}
+		}
+		if found[m.ID] == "" {
+			named = append(named, m)
+		} else {
+			said = append(said, m)
 		}
 	}
-	ok(w, out)
+	hits := append(named, said...)
+	total := len(hits)
+	if paged {
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		hits = hits[min(max(offset, 0), total):]
+		hits = hits[:min(max(limit, 0), len(hits))]
+	}
+	items := []view{}
+	for _, m := range hits {
+		v := sv.show(m, c.login, false)
+		v.Found = found[m.ID]
+		items = append(items, v)
+	}
+	if !paged {
+		ok(w, items)
+		return
+	}
+	ok(w, map[string]any{"items": items, "total": total, "kinds": kinds, "folders": folders, "archived": archived})
+}
+
+// folderName is a folder as it is kept: one line, of a length that fits a sidebar.
+func folderName(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	return s, len(s) <= 100 && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
 func (sv *Server) get(w http.ResponseWriter, r *http.Request, c *ctx) {
@@ -279,12 +355,16 @@ func (sv *Server) get(w http.ResponseWriter, r *http.Request, c *ctx) {
 // create makes an empty artifact, or one layered on a type. For a type it
 // returns the type's SKILL.md, so the agent learns the format as it creates.
 func (sv *Server) create(w http.ResponseWriter, r *http.Request, c *ctx) {
-	var in struct{ Title, Type string }
+	var in struct{ Title, Type, Folder string }
+	folder, named := "", false
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil && err != io.EOF {
 		fail(w, 400, "bad JSON")
 		return
+	} else if folder, named = folderName(in.Folder); !named {
+		fail(w, 400, "a folder is a name of one line, 100 characters at most")
+		return
 	}
-	m := &Meta{Title: in.Title, Owner: c.login, Access: "private", Type: in.Type}
+	m := &Meta{Title: in.Title, Owner: c.login, Access: "private", Type: in.Type, Folder: folder}
 	if m.Title == "" {
 		m.Title = "Untitled"
 	}
@@ -322,17 +402,27 @@ func (sv *Server) create(w http.ResponseWriter, r *http.Request, c *ctx) {
 
 func (sv *Server) patch(w http.ResponseWriter, r *http.Request, c *ctx) {
 	var in struct {
-		Title  *string
-		Access *string
-		Grants map[string]*string
+		Title    *string
+		Access   *string
+		Grants   map[string]*string
+		Folder   *string
+		Archived *bool
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
 		fail(w, 400, "bad JSON")
 		return
 	}
-	if (in.Access != nil || in.Grants != nil) && c.role < 5 {
-		fail(w, 403, "only the owner changes sharing")
+	if (in.Access != nil || in.Grants != nil || in.Folder != nil || in.Archived != nil) && c.role < 5 {
+		fail(w, 403, "only the owner changes sharing, or where this is kept")
 		return
+	}
+	if in.Folder != nil {
+		if f, named := folderName(*in.Folder); named {
+			in.Folder = &f
+		} else {
+			fail(w, 400, "a folder is a name of one line, 100 characters at most")
+			return
+		}
 	}
 	if in.Access != nil && *in.Access != "private" && *in.Access != "tailnet" {
 		fail(w, 400, "access is private or tailnet")
@@ -350,6 +440,12 @@ func (sv *Server) patch(w http.ResponseWriter, r *http.Request, c *ctx) {
 		}
 		if in.Access != nil {
 			m.Access = *in.Access
+		}
+		if in.Folder != nil {
+			m.Folder = *in.Folder
+		}
+		if in.Archived != nil {
+			m.Archived = *in.Archived
 		}
 		for who, g := range in.Grants {
 			if m.Grants == nil {

@@ -143,25 +143,40 @@ function cover() {
   return el
 }
 
-// The sidebar: make something, filter the list, jump to what changed last.
+// The sidebar: make something, pick a kind, a folder or the archive, jump to what changed last.
+// It asks for the counts and the eight newest, never for the whole list.
+let shelf = { types: [], folders: [] }
 async function drawSide(current) {
-  const all = (await api('GET', '/a')).sort((x, y) => (x.updated < y.updated ? 1 : -1))
-  const types = all.filter(a => a.type === 'type').sort((x, y) => (x.id < y.id ? -1 : 1)), list = all.filter(a => a.type !== 'type')
-  const filter = current ? null : new URLSearchParams(location.search).get('type') || ''
+  const s = await api('GET', '/a?limit=8'), q = new URLSearchParams(current ? '' : location.search), at = k => q.get(k) || ''
+  const types = Object.keys(s.kinds).filter(k => k !== 'page').sort().map(id => ({ id, title: id[0].toUpperCase() + id.slice(1) }))
+  shelf = { types, folders: Object.keys(s.folders).sort((x, y) => x.localeCompare(y)) }
   const name = $('input', { placeholder: 'Name', onkeydown: e => e.key === 'Enter' && name.nextSibling.querySelector('button')?.click() })
   const link = (href, on, text, count) => $('a', { href, className: on ? 'on' : '', onclick: nav }, $('span', { textContent: text }), count != null && $('span', { className: 'dim', textContent: count }))
-  const filters = [['', 'All', list.length], ['page', 'Pages', list.filter(a => !a.type).length], ...types.map(t => [t.id, t.title, list.filter(a => a.type === t.id).length])]
   fill(side,
     $('div', { className: 'brand' }, $('a', { className: 'logo', href: '/', onclick: nav }, $('i'), 'Canvi'), toggle()),
     $('details', { className: 'pop' }, $('summary', { className: 'go', textContent: 'New' }),
       $('div', { className: 'sheet' }, name, $('div', { className: 'menu' }, types.map(t => $('button', { onclick: () => create(t, name.value) }, $('span', { textContent: t.title }), $('span', { className: 'dim', textContent: FOR[t.id] })))))),
     $('div', { className: 'scroll' },
-      $('nav', { className: 'menu' }, filters.map(([f, text, n]) => link(f ? '/?type=' + f : '/', f === filter, text, n))),
-      list.length > 0 && $('div', { className: 'label', textContent: 'Recent' }),
-      $('nav', { className: 'menu' }, list.slice(0, 8).map(a => link('/a/' + a.id, a.id === current, a.title)))),
+      $('nav', { className: 'menu' }, link('/', !current && ![...q.keys()].length, 'All', Object.values(s.kinds).reduce((n, k) => n + k, 0)),
+        [{ id: 'page', title: 'Pages' }, ...types].map(t => link('/?type=' + t.id, at('type') === t.id, t.title, s.kinds[t.id]))),
+      shelf.folders.length > 0 && $('div', { className: 'label', textContent: 'Folders' }),
+      $('nav', { className: 'menu' }, shelf.folders.map(f => link('/?folder=' + encodeURIComponent(f), at('folder') === f, f, s.folders[f])),
+        (s.archived > 0 || at('archived')) && link('/?archived=1', !!at('archived'), 'Archive', s.archived)),
+      s.items.length > 0 && $('div', { className: 'label', textContent: 'Recent' }),
+      $('nav', { className: 'menu' }, s.items.map(a => link('/a/' + a.id, a.id === current, a.title)))),
     backdrop(),
     $('div', { className: 'me dim hush', textContent: me.login, title: 'Signed in through Tailscale' }))
-  return { list, label: filters.find(f => f[0] === filter)?.[1] || filter, filter, type: types.find(t => t.id === filter) }
+}
+// Where its owner keeps a thing: in a folder, which is only a name, or in the archive.
+const DOTS = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>'
+function filing(a, done, label) {
+  const put = async body => done(await api('PATCH', '/a/' + a.id, body))
+  const name = $('input', { placeholder: 'New folder', 'aria-label': 'New folder', onkeydown: e => e.key === 'Enter' && name.value.trim() && put({ folder: name.value.trim() }) })
+  return $('details', { className: 'pop filing' }, $('summary', { title: 'Move or archive', ...(label ? { textContent: label } : { innerHTML: DOTS }) }),
+    $('div', { className: 'sheet' }, name, $('div', { className: 'menu' },
+      shelf.folders.filter(f => f !== a.folder).map(f => $('button', { textContent: f, onclick: () => put({ folder: f }) })),
+      a.folder && $('button', { textContent: 'Out of the folder', onclick: () => put({ folder: '' }) }),
+      $('button', { textContent: a.archived ? 'Bring back' : 'Archive', onclick: () => put({ archived: !a.archived }) }))))
 }
 // What a person starts by hand: each type opens in its own editor, empty.
 const FOR = { doc: 'Writing', sheet: 'Tables', slides: 'A deck', whiteboard: 'Sketching', design: 'Screens' }
@@ -182,14 +197,15 @@ async function route() {
   if (phone()) (shut = true), paint() // on a phone the sidebar lies over the page, so every move closes it
   const m = location.pathname.match(/^\/a\/([^/]+)/)
   try {
-    const all = await drawSide(m?.[1])
+    await drawSide(m?.[1])
     if (stale) return location.reload()
-    await (m ? viewer(m[1]) : gallery(all))
+    await (m ? viewer(m[1]) : gallery())
   } catch (e) {
     fill(main, $('main', { className: 'list' }, $('header', {}, toggle()), $('p', { className: 'empty', textContent: e.status === 404 ? 'Nothing here, or it is not shared with you.' : e.message })))
   }
 }
 addEventListener('popstate', route)
+addEventListener('keydown', e => e.key === '/' && !e.target.closest?.('input, textarea, select') && document.querySelector('.find') && (e.preventDefault(), document.querySelector('.find').focus()))
 route()
 
 // ---- the bridge between a page and the API
@@ -248,9 +264,22 @@ function serve(frame, bridge, other = () => {}) {
 
 // ---- gallery
 
-function gallery({ list, label, filter, type }) {
+// The list comes fifty at a time: the first on arriving, the next when asked for.
+// What narrows it is in the address: ?type, ?folder, ?archived or ?q, the words searched for.
+function gallery() {
   document.title = 'Canvi'
-  const shown = list.filter(a => !filter || kind(a) === filter), page = $('main', { className: 'list' }), live = new Map(), line = []
+  const page = $('main', { className: 'list' }), items = $('div', { className: 'items' }), live = new Map(), line = [], shown = new Set()
+  const h1 = $('h1'), count = $('span', { className: 'dim grow' }), empty = $('p', { className: 'empty' })
+  const more = $('button', { className: 'next', onclick: () => load() }), make = $('button', { onclick: () => create(type) })
+  let q = new URLSearchParams(location.search), total = 0, turn = 0, type, timer
+  const find = $('input', { className: 'find', type: 'search', placeholder: 'Search', 'aria-label': 'Search', value: q.get('q') || '', oninput: () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      history.replaceState(null, '', find.value.trim() ? '/?q=' + encodeURIComponent(find.value.trim()) : '/')
+      drawSide()
+      load(true)
+    }, 200)
+  } })
   // Each item is shown as itself: its page, small, alive, and unable to change anything.
   // A page runs only while its item is on screen or about to be, and four at most are starting at once.
   let starting = 0
@@ -261,13 +290,15 @@ function gallery({ list, label, filter, type }) {
     thumb.show = on => {
       if (!on) return live.get(thumb)?.(), live.delete(thumb), thumb.replaceChildren()
       if (live.has(thumb)) return
-      let view = {}, done = false
-      const end = () => done || ((done = true), starting--, next())
+      let view = {}, begun = false
+      const end = () => begun && ((begun = false), starting--, next())
       const frame = $('iframe', { sandbox: 'allow-scripts', tabIndex: -1, 'aria-hidden': 'true', onload: () => frame.src && (frame.classList.add('in'), end()) })
-      live.set(thumb, serve(frame, reads(a.id, () => view, () => 'view')))
+      const unserve = serve(frame, reads(a.id, () => view, () => 'view'))
+      live.set(thumb, () => (unserve(), end())) // one taken off the list while starting gives its place up
       thumb.append(frame)
       line.push(() => {
         if (!frame.isConnected) return
+        begun = true
         starting++
         setTimeout(end, 4000) // a page that is slow to load does not hold the others up
         api('GET', `/a/${a.id}/view`).then(v => ((view = v), (frame.src = v.src + '?preview'))).catch(end)
@@ -277,16 +308,42 @@ function gallery({ list, label, filter, type }) {
     eye.observe(thumb)
     return thumb
   }
-  stop = () => (eye.disconnect(), live.forEach(f => f()))
-  fill(page,
-    cover(),
-    $('header', {}, toggle(), $('h1', { textContent: label }), $('span', { className: 'dim grow', textContent: shown.length || '' }), type && $('button', { textContent: 'New ' + type.title.toLowerCase(), onclick: () => create(type) })),
-    $('div', { className: 'items' }, shown.map(a => $('a', { className: 'item', href: '/a/' + a.id, onclick: nav },
-      preview(a),
-      $('b', { textContent: a.title }),
-      $('span', { className: 'dim', textContent: `${kind(a)} · ${ago(a.updated)} · ${a.owner === me.login ? (a.access === 'tailnet' ? 'shared with the tailnet' : 'private') : 'from ' + a.owner.split('@')[0]}` })))),
-    !shown.length && $('p', { className: 'empty', textContent: type ? 'Nothing of this kind yet.' : 'Nothing here yet. Start something with New, or have an agent publish: canvi publish page.html' }))
+  stop = () => (clearTimeout(timer), eye.disconnect(), (line.length = 0), live.forEach(f => f()))
+  const fits = a => (q.get('archived') ? !!a.archived : !a.archived || !!q.get('q')) && (!q.has('folder') || a.folder === q.get('folder'))
+  const item = a => {
+    // Once filed elsewhere, an item stays only if it still belongs in what is shown.
+    const filed = b => (fits(b) ? el.replaceWith(item(b)) : (el.remove(), shown.delete(a.id), total--), tally(), drawSide())
+    const el = $('div', { className: 'item' },
+      $('a', { href: '/a/' + a.id, onclick: nav }, preview(a), $('b', { textContent: a.title })),
+      $('div', { className: 'row' },
+        $('span', { className: 'dim grow', textContent: [kind(a), ago(a.updated), a.owner === me.login ? (a.access === 'tailnet' ? 'shared with the tailnet' : 'private') : 'from ' + a.owner.split('@')[0], !q.has('folder') && a.folder, a.archived && !q.get('archived') && 'archived'].filter(Boolean).join(' · ') }),
+        a.role === 'owner' && filing(a, filed)),
+      a.found && $('span', { className: 'found', textContent: a.found }))
+    return el
+  }
+  const tally = () => {
+    const n = items.children.length
+    type = shelf.types.find(t => t.id === q.get('type'))
+    h1.textContent = q.get('q') ? 'Search' : q.get('archived') ? 'Archive' : q.get('folder') || (q.get('type') === 'page' ? 'Pages' : type?.title || q.get('type') || 'All')
+    count.textContent = total || ''
+    Object.assign(more, { hidden: n >= total, textContent: `Show more · ${n} of ${total}` })
+    Object.assign(make, { hidden: !type, textContent: 'New ' + type?.title.toLowerCase() })
+    Object.assign(empty, { hidden: total > 0, textContent: q.get('q') ? 'Nothing found.' : q.get('archived') ? 'Nothing is archived.' : q.has('folder') ? 'Nothing in this folder.' : type ? 'Nothing of this kind yet.' : 'Nothing here yet. Start something with New, or have an agent publish: canvi publish page.html' })
+  }
+  async function load(anew) {
+    const mine = anew ? ++turn : turn, ask = new URLSearchParams(anew ? location.search : q)
+    ask.set('limit', 50)
+    ask.set('offset', anew ? 0 : items.children.length)
+    const r = await api('GET', '/a?' + ask)
+    if (mine !== turn) return // something else has been searched for since
+    if (anew) (q = new URLSearchParams(location.search)), shown.clear(), items.replaceChildren()
+    total = r.total
+    items.append(...r.items.filter(a => !shown.has(a.id) && shown.add(a.id)).map(item)) // a list that moved between two askings may repeat one
+    tally()
+  }
+  fill(page, cover(), $('header', {}, toggle(), h1, count, find, make), items, more, empty)
   fill(main, page)
+  return load(true)
 }
 
 // A PDF with one JPEG to a page, at the size the page had on screen (96 to the inch).
@@ -325,8 +382,7 @@ async function viewer(id) {
     drawSide(id)
   } })
   const tools = $('span', { className: 'tools' }), note = $('span'), rail = $('aside', { className: 'rail' })
-  const more = $('button', { className: 'quiet icon more', title: 'Menu', onclick: () => more.parentNode.classList.toggle('open'),
-    innerHTML: '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>' })
+  const more = $('button', { className: 'quiet icon more', title: 'Menu', onclick: () => more.parentNode.classList.toggle('open'), innerHTML: DOTS })
   fill(main, $('header', { className: 'top' }, toggle(), title, tools, more, note), $('div', { className: 'stage' }, frame, rail))
 
   const load = async v => {
@@ -413,6 +469,7 @@ async function viewer(id) {
       $('details', { className: 'pop' }, $('summary', { textContent: saving ? 'Saving…' : 'Save' }),
         $('div', { className: 'sheet menu' }, ['PNG', 'PDF', 'Print'].map(k => $('button', { textContent: k, disabled: !!saving, onclick: () => saveAs(k.toLowerCase()) })),
           !a.type && $('a', { href: `/api/a/${id}/f/index.html?v=${view.v}`, download: fileName() + '.html', textContent: 'HTML' }))),
+      a.role === 'owner' && filing(a, b => ((a = b), drawBar(), drawSide(id)), a.archived ? 'Archived' : a.folder || 'Move'),
       $('button', { className: railOpen ? 'on' : '', textContent: `Comments ${threads.filter(t => !t.data.resolved).length || ''}`, onclick: () => ((railOpen = !railOpen), drawBar(), drawRail()) }),
       a.role === 'owner' && $('button', { className: 'go', textContent: 'Share', onclick: share }))
     // A page cannot open links itself. The viewer sees where one leads, then decides.

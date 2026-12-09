@@ -177,6 +177,75 @@ await test("a person's private documents are hidden from everyone else, the owne
   assert.match(canvi(['doc', 'get', page, 'users/guest@test/prefs'], { user: 'guest@test' }), /dark/)
 })
 
+// ---------------------------------------------------------------- finding and filing
+
+await test('a folder is a name and the archive a flag: set on publishing or later, and by the owner only', async () => {
+  const a = idOf(canvi(['publish', file('f1.html', '<title>Filed one</title><p>alpha</p>'), '--folder', 'Reports']))
+  const b = idOf(canvi(['new', 'doc', '--title', 'Filed two', '--folder', 'Reports']))
+  const reports = canvi(['ls', '--folder', 'Reports'])
+  assert.match(reports, /Filed one {2}\[Reports\]/)
+  assert.match(reports, /Filed two/)
+  assert.doesNotMatch(reports, /First page/)
+  assert.match(canvi(['mv', b, 'Plans 2026']), /folder: Plans 2026/)
+  canvi(['publish', file('f1.html', '<title>Filed one</title><p>beta</p>'), '--id', a, '--folder', 'Plans 2026'])
+  assert.equal(canvi(['ls', '--folder', 'Reports']), '') // a folder nothing is in is no folder
+  assert.match(canvi(['ls', '--folder', 'Plans 2026']), /Filed one[\s\S]*Filed two/)
+  assert.match(canvi(['archive', a]), /archived: true/)
+  assert.doesNotMatch(canvi(['ls']), /Filed one/) // put away
+  assert.match(canvi(['ls', '--archived']), /Filed one {2}\[Plans 2026\] {2}\(archived\)/)
+  assert.match(canvi(['get', a, 'index.html']), /beta/) // and still there
+  canvi(['archive', a, '--undo'])
+  assert.match(canvi(['ls']), /Filed one/)
+  canvi(['share', a, '--grant', 'guest@test=edit'])
+  const patch = (body, user = 'owner@test') => http('PATCH', `/api/a/${a}`, { headers: { 'X-Dev-User': user }, body: JSON.stringify(body) })
+  assert.equal((await patch({ archived: true }, 'guest@test')).status, 403) // an editor writes the page; where it is kept is its owner's
+  assert.equal((await patch({ folder: 'Mine' }, 'guest@test')).status, 403)
+  assert.equal((await patch({ folder: 'x'.repeat(101) })).status, 400)
+  assert.equal((await patch({ folder: 'two\nlines' })).status, 400)
+  assert.match(canvi(['mv', a, '']), /folder: \n/) // out of any folder
+  assert.equal((await (await http('GET', `/api/a/${a}`)).json()).folder, undefined)
+})
+
+await test('search finds a thing by its name, then by what it says, and nothing the asker may not read; a list is handed out a page at a time', async () => {
+  const quiet = idOf(canvi(['publish', file('s1.html', '<title>Zebra crossing</title><style>.okapi { color: red }</style><p class="okapi">The heron &amp; the ibis</p>')]))
+  const loud = idOf(canvi(['publish', file('s2.html', '<title>Night heron</title><p>birds</p>')]))
+  const out = canvi(['ls', '--q', 'HERON'])
+  assert.ok(out.includes('Night heron') && out.indexOf('Night heron') < out.indexOf('Zebra crossing'), out) // the name first
+  assert.match(out, /…Zebra crossing The heron & the ibis…/) // with the place it was found, as text
+  assert.equal(canvi(['ls', '--q', 'okapi']), '') // markup is not what a page says
+  assert.match(canvi(['ls', '--q', 'ibis zebra']), /Zebra crossing/) // every word, wherever it is
+  assert.equal(canvi(['ls', '--q', 'zebra walrus']), '')
+  // what a sheet holds is documents; a search follows them as they change, and follows new versions
+  const sheet = idOf(canvi(['new', 'sheet', '--title', 'Stock']))
+  canvi(['doc', 'set', sheet, 'rows/r1', '{"pos":1,"a":"Capybara"}'])
+  assert.match(canvi(['ls', '--q', 'capybara']), /Stock/)
+  canvi(['doc', 'set', sheet, 'rows/r1', '{"pos":1,"a":"Tapir"}'])
+  assert.equal(canvi(['ls', '--q', 'capybara']), '')
+  canvi(['edit', quiet, 'index.html', '--old', 'ibis', '--new', 'egret'])
+  assert.match(canvi(['ls', '--q', 'egret']), /Zebra crossing/)
+  assert.equal(canvi(['ls', '--q', 'ibis']), '')
+  // not what one person keeps to themselves, not comments, and not what belongs to someone else
+  canvi(['doc', 'set', sheet, 'users/owner@test/note', '{"t":"axolotl"}'])
+  canvi(['comment', 'add', sheet, 'quokka'])
+  canvi(['share', sheet, '--access', 'tailnet'])
+  assert.match(canvi(['ls', '--q', 'tapir'], { user: 'guest@test' }), /Stock/)
+  assert.equal(canvi(['ls', '--q', 'axolotl'], { user: 'guest@test' }) + canvi(['ls', '--q', 'quokka']), '')
+  assert.equal(canvi(['ls', '--q', 'heron'], { user: 'guest@test' }), '')
+  canvi(['archive', loud]) // what is archived is out of the list, and still found
+  assert.match(canvi(['ls', '--q', 'heron']), /Night heron {2}\(archived\)/)
+  // a page of the list, and what a sidebar counts
+  const ask = async q => (await http('GET', '/api/a?' + q)).json()
+  const all = await ask('limit=1000'), one = await ask('limit=2'), two = await ask('limit=2&offset=2'), whole = await ask('')
+  assert.deepEqual([one.items.length, one.total, two.total], [2, all.items.length, all.items.length])
+  assert.deepEqual([...one.items, ...two.items].map(a => a.id), all.items.slice(0, 4).map(a => a.id))
+  assert.ok(all.items.every(a => a.type !== 'type' && !a.archived))
+  assert.deepEqual(Object.keys(all.kinds).sort(), ['design', 'doc', 'page', 'sheet', 'slides', 'whiteboard'])
+  assert.equal(Object.values(all.kinds).reduce((n, k) => n + k), all.total)
+  assert.deepEqual([all.archived, all.folders['Plans 2026'], (await ask('limit=5&archived=1')).items.map(a => a.id)], [1, 1, [loud]])
+  assert.deepEqual((await ask('limit=9&type=sheet&q=tapir')).items.map(a => a.id), [sheet])
+  assert.equal(whole.length, all.total + 5) // without a limit it is the whole list, the types included, as it always was
+})
+
 // ---------------------------------------------------------------- security
 
 await test('writes from another site are refused', async () => {
@@ -1059,6 +1128,43 @@ await test('the shell: the sidebar filters and creates, items on screen are prev
   const k = await browser.open(`${url}/a/${id}`)
   await k.waitForFrame(`getComputedStyle(document.body).backgroundColor === 'rgb(22, 22, 22)' && document.fonts.check('14px "Hanken Grotesk"') && [...document.fonts].some(f => f.status === 'loaded')`)
   await k.close()
+})
+
+await test('the list: fifty at a time, searched as it is typed in, and each thing filed or archived from where it is shown', async () => {
+  for (let i = 0; i < 60; i++) await http('POST', '/api/a', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Filler ' + i }) })
+  canvi(['publish', file('g1.html', '<title>Gallery one</title><p>a tamandua lives here</p>')])
+  const p = await browser.open(url + '/')
+  const side = text => `[...document.querySelectorAll('.side .menu a')].find(a => a.textContent.startsWith(${JSON.stringify(text)}))`
+  const press = text => p.eval(`[...document.querySelectorAll('.filing button')].find(b => b.textContent === ${JSON.stringify(text)}).click()`)
+  const shown = `document.querySelectorAll('.item').length`
+  await p.waitFor(`${shown} === 50 && /^Show more · 50 of \\d+$/.test(document.querySelector('.next').textContent)`)
+  const total = +(await p.eval(`document.querySelector('.list header .dim').textContent`))
+  await p.eval(`document.querySelector('.next').click()`)
+  await p.waitFor(`${shown} === ${Math.min(100, total)} && document.querySelector('.next').hidden === ${total <= 100}`)
+  assert.equal(await p.eval(`new Set([...document.querySelectorAll('.item a')].map(a => a.href)).size`), Math.min(100, total))
+  // "/" goes to the search field; the list follows what is typed, and the typing is never interrupted
+  await p.key('/')
+  for (const k of 'tamandua') await p.key(k)
+  await p.waitFor(`location.search === '?q=tamandua' && document.querySelector('h1').textContent === 'Search' && ${shown} === 1 && document.querySelector('.found').textContent.includes('a tamandua lives here')`)
+  assert.equal(await p.eval(`document.activeElement.className + ':' + document.activeElement.value`), 'find:tamandua')
+  // into a new folder, which the sidebar then has
+  await p.eval(`(() => { const i = document.querySelector('.item .filing input'); i.value = 'Animals'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })) })()`)
+  await p.waitFor(`${side('Animals')}?.textContent === 'Animals1' && document.querySelector('.item .dim').textContent.endsWith('· Animals')`)
+  assert.match(canvi(['ls', '--folder', 'Animals']), /Gallery one/)
+  await p.eval(`${side('Animals')}.click()`)
+  await p.waitFor(`document.querySelector('h1').textContent === 'Animals' && ${shown} === 1 && document.querySelector('.find').value === ''`)
+  // archived, it leaves the folder's list and is in the archive; from its own page it is brought back
+  await press('Archive')
+  await p.waitFor(`${shown} === 0 && document.querySelector('.empty').textContent === 'Nothing in this folder.' && !${side('Animals')} && !!${side('Archive')}`)
+  assert.match(canvi(['ls', '--archived']), /Gallery one/)
+  await p.eval(`${side('Archive')}.click()`)
+  await p.waitFor(`document.querySelector('h1').textContent === 'Archive' && [...document.querySelectorAll('.item b')].some(b => b.textContent === 'Gallery one')`)
+  await p.eval(`[...document.querySelectorAll('.item')].find(i => i.textContent.includes('Gallery one')).querySelector('a').click()`)
+  await p.waitFor(`document.querySelector('.top .filing summary')?.textContent === 'Archived'`)
+  await press('Bring back')
+  await p.waitFor(`document.querySelector('.top .filing summary')?.textContent === 'Animals' && ${side('Animals')}?.textContent === 'Animals1'`)
+  assert.match(canvi(['ls']), /Gallery one {2}\[Animals\]\n/)
+  await p.close()
 })
 
 await test('save: a page, an artboard and a whole canvas become PNG and PDF files; a page cannot hand the viewer a file of its choosing', async () => {

@@ -33,6 +33,13 @@ published page all use it and nothing else. Comments are docs in a
 `_comments` collection. The design canvas is an ordinary artifact that other
 artifacts layer on. A new type is a folder under `types/`.
 
+Keeping many things in order adds no tenth thing. A folder is a name on an
+artifact and the archive is a flag on it, both its owner's to set. The list
+(`GET /api/a`) narrows by `folder`, `type`, `archived=1` and `q`, words looked
+for in names first and then in what the artifacts say, and with `limit` and
+`offset` it hands out one page at a time along with the counts a sidebar
+shows. The gallery asks for fifty.
+
     store.go    the nine things, on disk as files
     server.go   the HTTP API, access rules, and the sandbox headers
     cli.go      the command line, and `canvi node`
@@ -134,6 +141,9 @@ the agent reads comments with `canvi comment ls`.
   `project/` opened as a page is inert.
 - **Only a built-in type can be layered on**, so no artifact keeps reading
   another after access to it was withdrawn.
+- **A search reads what you could open.** It looks only in artifacts you may
+  see, and in them only at their files and the documents every viewer may
+  read: not at what a person keeps under `users/`, and not at comments.
 - **Previews are read-only.** The gallery runs each page with a bridge that
   refuses every write, takes no clicks, and switches off a preview that takes
   the keyboard. A page runs only while its item is on screen.
@@ -209,7 +219,7 @@ Not tested: browsers other than Chromium, a real `tailscale serve` in front
 
     go build -o canvi . && node test/e2e.mjs      # needs Node 22+ and chromium
 
-There are no unit tests. Every one of the 49 tests starts the real server, drives it with
+There are no unit tests. Every one of the 54 tests starts the real server, drives it with
 the real command line as an agent would, and opens real pages in headless
 Chromium as a person would. Only the `t3` command is replaced by a stub.
 
