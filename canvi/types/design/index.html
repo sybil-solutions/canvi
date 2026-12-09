@@ -41,6 +41,7 @@ body.readonly .surface { cursor: pointer; } body.readonly .label, body.readonly 
 .label .go { all: unset; display: inline-grid; place-items: center; width: 1.7em; height: 1.7em; border-radius: 50%; color: var(--ground); background: var(--accent); cursor: pointer; font-size: inherit; }
 .label .go svg { width: .9em; height: .9em; }
 @media (hover: hover) { .board:not(:hover) .go { opacity: 0; } }
+.board.tiny .label { display: none; }
 /* Play */
 #player { position: fixed; inset: 0; z-index: 20; display: grid; grid-template-rows: auto 1fr; background: #0b0c0e; color: #e8e8ea; }
 #player[hidden] { display: none; }
