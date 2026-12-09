@@ -71,7 +71,25 @@ last saw, someone else (a person, or another agent) changed it. Do not force.
 `canvi get ID --dir work`, redo your change on those files, publish again.
 `--force` discards their version; use it only if the person said to.
 
-`canvi ls`, `canvi get ID`, `canvi log ID`, `canvi restore ID N`.
+`canvi get ID`, `canvi log ID`, `canvi restore ID N`.
+
+## Find it again, and keep it in order
+
+```
+canvi ls --q "cluster move"          # by name, then by what the pages say
+canvi ls --folder Reports            # what is in one folder
+canvi publish report.html --folder Reports
+canvi mv ID Reports                  # into a folder; canvi mv ID "" takes it out
+canvi archive ID                     # out of the list; --undo brings it back
+```
+
+Before publishing something a person may already have, search for it and
+update that artifact instead of making a second one. A search looks in names
+first, then in the text of pages, documents, sheets and whiteboards, and it
+finds archived things too. A folder is only a name: it exists while something
+is in it. `canvi ls` leaves out what is archived; `canvi ls --archived` lists
+it. Only the owner files or archives an artifact. When the person names a
+folder, publish into it; do not invent folders or archive things unasked.
 
 ## Comments
 
