@@ -876,6 +876,25 @@ await test('slides: a deck is a canvas that presents one slide at a time', async
   await p.close()
 })
 
+await test('slides: a long deck opens on its first slide, and artboards too small for a name show none', async () => {
+  const id = idOf(canvi(['new', 'slides', '--title', 'Long']))
+  const names = Array.from({ length: 15 }, (_, i) => String(i + 1).padStart(2, '0') + '.html')
+  file('long/project/canvas.json', JSON.stringify({ title: 'Long', order: names, notes: {}, boards: Object.fromEntries(names.map((n, i) => [n, board(1360 * i, 'Slide ' + (i + 1))])) }))
+  for (const n of names) file('long/project/' + n, slide(n))
+  canvi(['publish', join(tmp, 'long'), '--id', id])
+  const p = await browser.open(`${url}/a/${id}`)
+  await p.resize(390, 800)
+  const first = () => p.frame(`(() => { const r = document.querySelector('.board')?.getBoundingClientRect(); return r && [Math.round(r.left), Math.round(r.width), innerWidth] })()`)
+  await p.until('the canvas at phone width', async () => { const f = await first(); return f && f[2] === 390 && f[1] > 300 }) // the view follows the screen until it is moved
+  const [left, width, screen] = await first()
+  assert.ok(left >= 0 && width > screen * 0.8 && left + width <= screen, `the first slide fills the phone: ${left} ${width} ${screen}`)
+  assert.equal(await p.frame(`getComputedStyle(document.querySelector('.label')).display`), 'flex')
+  await p.frame(`document.getElementById('fit').click()`) // Fit still shows everything
+  assert.ok((await first())[1] < 48)
+  assert.equal(await p.frame(`getComputedStyle(document.querySelector('.label')).display`), 'none')
+  await p.close()
+})
+
 await test('document: an agent publishes it, a person edits it in place, each sees the other', async () => {
   const out = canvi(['new', 'doc', '--title', 'Cluster move'])
   const id = idOf(out)

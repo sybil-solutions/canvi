@@ -24,6 +24,7 @@
   const status = s => (statusEl.textContent = s)
   const BASE = ':host{display:block;background:#fff;color:#111;font:16px/1.4 system-ui,sans-serif;text-align:left;overflow:hidden}'
   const PLAY = '<svg viewBox="0 0 16 16" width="1em" height="1em" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z" fill="currentColor"/></svg>'
+  const SMALL = 120, TINY = 48 // on-screen widths, in px: below SMALL a canvas opens on its first artboard; below TINY an artboard shows no name
   const BLANK = '<div style="padding: 32px; display: flex; flex-direction: column; gap: 12px">\n<h1 style="margin: 0; font-size: 32px">Heading</h1>\n<p style="margin: 0">A line of text.</p>\n</div>\n'
 
   let index, base, version
@@ -80,6 +81,7 @@
       Object.assign(b.el.style, { left: f.x + 'px', top: f.y + 'px', zIndex: index.order.indexOf(name) })
       Object.assign(b.host.style, { width: f.w + 'px', height: f.h + 'px' })
       b.name.textContent = f.title || name.replace(/(\.dc)?\.html$/, '')
+      b.el.classList.toggle('tiny', f.w * zoom < TINY) // too small on screen to hold a name
     }
     world.querySelectorAll('.note').forEach(n => n.remove())
     for (const [id, n] of Object.entries(index.notes)) {
@@ -105,7 +107,7 @@
     base = norm(index)
     await Promise.all(index.order.map(async name => (mount(name, (await text(name)) || BLANK).hash = info.files['project/' + name]?.hash)))
     layout()
-    fit()
+    open()
   }
 
   // ---- saving
@@ -379,12 +381,25 @@
     if (!fs.length) return
     const x0 = Math.min(...fs.map(f => f.x)), y0 = Math.min(...fs.map(f => f.y)) - 30
     const x1 = Math.max(...fs.map(f => f.x + f.w)), y1 = Math.max(...fs.map(f => f.y + f.h))
-    zoom = Math.min(1, (view.clientWidth - 80) / (x1 - x0), (view.clientHeight - 80) / (y1 - y0))
+    const pad = view.clientWidth <= 720 ? 24 : 80
+    zoom = Math.min(1, (view.clientWidth - pad) / (x1 - x0), (view.clientHeight - pad) / (y1 - y0))
     px = (view.clientWidth - (x1 - x0) * zoom) / 2 - x0 * zoom
     py = (view.clientHeight - (y1 - y0) * zoom) / 2 - y0 * zoom
     layout()
   }
   const focus = name => fit([name])
+  // A canvas opens showing everything. When that would leave the artboards too
+  // small to read (a long deck, a phone), it opens on the first one instead.
+  // Until the person moves the view it follows the screen: a turned phone,
+  // or a panel that opens, shows the same thing at the new size.
+  let opened
+  function open() {
+    fit()
+    const first = index.boards[index.order[0]]
+    if (first && first.w * zoom < SMALL) focus(index.order[0])
+    opened = [zoom, px, py].join()
+  }
+  new ResizeObserver(() => opened === [zoom, px, py].join() && open()).observe(view)
   const zoomBy = (k, cx = view.clientWidth / 2, cy = view.clientHeight / 2) => {
     const z = Math.min(4, Math.max(0.05, zoom * k))
     px = cx - (cx - px) * (z / zoom)
