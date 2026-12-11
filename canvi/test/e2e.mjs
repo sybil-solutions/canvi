@@ -1463,6 +1463,87 @@ await test('tailnet backup: verified copies, retention and restore beside live d
   await p.close()
 })
 
+// ---------------------------------------------------------------- security & reliability hardening
+
+await test('hardening: static doc export strips scripts and skips non-media files under project/', async () => {
+  const id = idOf(canvi(['new', 'doc', '--title', 'XSS check']))
+  const head = (await (await http('GET', `/api/a/${id}`)).json()).head
+  const r = await http('POST', `/api/a/${id}/v?base=${head}`, {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      files: {
+        'project/doc.html': '<h1>Safe</h1><p onclick="alert(1)">hi</p><script src="evil.js"></script><iframe src="https://evil.example"></iframe><a href="javascript:alert(1)">bad</a>',
+        'project/evil.js': 'window.pwned = true',
+        'project/img/ok.png': { base64: Buffer.from('pngbytes').toString('base64') },
+      },
+    }),
+  })
+  assert.equal(r.status, 200)
+  const dir = join(tmp, 'xss-site')
+  canvi(['site', 'export', id, '--dir', dir])
+  assert.equal(existsSync(join(dir, 'project/evil.js')), false)
+  assert.equal(existsSync(join(dir, 'project/img/ok.png')), true)
+  const html = readFileSync(join(dir, 'index.html'), 'utf8')
+  assert.doesNotMatch(html, /<script[^>]*evil\.js/i)
+  assert.doesNotMatch(html, /onclick=/i)
+  assert.doesNotMatch(html, /<iframe/i)
+  assert.doesNotMatch(html, /javascript:/i)
+  assert.match(html, /<h1>Safe<\/h1>/)
+})
+
+await test('hardening: comments reject agent-flag spoofing without a thread and time rewrites', async () => {
+  const id = idOf(canvi(['publish', file('csec.html', '<title>Comment sec</title><p>Hello</p>')]))
+  const tid = canvi(['comment', 'add', id, 'First note'], { thread: '' }).match(/thread (\S+)/)[1]
+  const cur = (await (await http('GET', `/api/a/${id}/d/_comments/${tid}`)).json()).data
+  const spoofAgent = await http('PUT', `/api/a/${id}/d/_comments/${tid}`, {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...cur, msgs: [...cur.msgs, { by: 'owner@test', agent: true, text: 'fake agent', time: new Date().toISOString() }] }),
+  })
+  assert.equal(spoofAgent.status, 400)
+  const rewriteTime = await http('PUT', `/api/a/${id}/d/_comments/${tid}`, {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...cur, msgs: [{ ...cur.msgs[0], time: '2000-01-01T00:00:00Z' }] }),
+  })
+  assert.equal(rewriteTime.status, 400)
+})
+
+await test('hardening: --trust-peer-uid and --strict-host block untrusted local peers', async () => {
+  if (process.platform !== 'linux') return
+  const uid = process.getuid()
+  const wrongUid = uid === 0 ? 65534 : 0
+  const p1 = port + 101, u1 = `http://127.0.0.1:${p1}`
+  start(['serve', '--data', join(tmp, 'data-uid1'), '--addr', `127.0.0.1:${p1}`, '--url', 'https://canvas.example.ts.net:8443', '--dev-user', 'owner@test', '--trust-peer-uid', String(wrongUid), '--strict-host'])
+  await until('uid-gated server', async () => (await fetch(u1 + '/api/me')).status === 403)
+  assert.equal((await fetch(u1 + '/api/me', { headers: { Host: 'canvas.example.ts.net:8443' } })).status, 403)
+
+  const p2 = port + 102, u2 = `http://127.0.0.1:${p2}`
+  start(['serve', '--data', join(tmp, 'data-uid2'), '--addr', `127.0.0.1:${p2}`, '--url', 'https://canvas.example.ts.net:8443', '--dev-user', 'owner@test', '--trust-peer-uid', String(uid), '--strict-host'])
+  await until('strict-host server', async () => (await fetch(u2 + '/api/me')).status === 421)
+  const allowed = await new Promise((resolve, reject) => {
+    const req = get({ host: '127.0.0.1', port: p2, path: '/api/me', headers: { Host: 'canvas.example.ts.net:8443' } }, res => { res.resume(); resolve(res.statusCode) })
+    req.on('error', reject)
+  })
+  assert.equal(allowed, 200)
+})
+
+await test('hardening: gc removes orphaned blobs and deleted artifact events', async () => {
+  const gcData = join(tmp, 'data-gc')
+  const p3 = port + 103, u3 = `http://127.0.0.1:${p3}`
+  const srv = start(['serve', '--data', gcData, '--addr', `127.0.0.1:${p3}`, '--dev-user', 'owner@test'])
+  await until('gc server', async () => (await fetch(u3 + '/api/me')).ok)
+  const run = args => spawnSync(bin, args, { encoding: 'utf8', env: { ...process.env, HOME: join(tmp, 'home-gc'), CANVI_URL: u3 } })
+  const pub = run(['publish', file('gc-temp.html', '<title>Temp secret</title><p>SUPER_SECRET_GC_BLOB_12345</p>')])
+  assert.equal(pub.status, 0, pub.stderr)
+  const id = idOf(pub.stdout)
+  assert.equal(run(['rm', id, '--yes']).status, 0)
+  srv.kill()
+  await sleep(300)
+  const gcOut = run(['gc', '--data', gcData])
+  assert.equal(gcOut.status, 0, gcOut.stderr)
+  assert.match(gcOut.stdout, /removed [1-9]\d* orphaned blobs/)
+  assert.doesNotMatch(readFileSync(join(gcData, 'events.jsonl'), 'utf8'), new RegExp(id))
+})
+
 if (failed && cp) console.log('editor status: ' + (await status().catch(() => '?')) + '\nconsole:\n' + cp.logs.join('\n'))
 browser.close()
 procs.forEach(p => p.kill())

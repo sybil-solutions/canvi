@@ -36,10 +36,11 @@ import (
 )
 
 const (
-	maxFile  = 16 << 20 // one file
-	maxFiles = 512      // one version
-	maxDoc   = 1 << 20
-	maxText  = 256 << 10 // what a search reads of one artifact
+	maxFile      = 16 << 20 // one file
+	maxFiles     = 512      // one version
+	maxDoc       = 1 << 20
+	maxText      = 256 << 10 // what a search reads of one artifact
+	maxMemEvents = 10000     // cap in-memory event ring buffer
 )
 
 var (
@@ -108,14 +109,15 @@ type Event struct {
 }
 
 type Store struct {
-	dir   string
-	mu    sync.RWMutex
-	key   []byte
-	evs   []Event
-	log   *os.File
-	subs  map[chan Event]string // each reader, and "artifact/login" if it is a person viewing one
-	text  map[string][2]string  // what a search reads of each artifact, until it changes
-	subMu sync.Mutex
+	dir     string
+	mu      sync.RWMutex
+	key     []byte
+	evs     []Event
+	lastSeq int // highest event seq ever emitted (monotonic even when evs is trimmed)
+	log     *os.File
+	subs    map[chan Event]string // each reader, and "artifact/login" if it is a person viewing one
+	text    map[string][2]string  // what a search reads of each artifact, until it changes
+	subMu   sync.Mutex
 }
 
 func Open(dir string) (*Store, error) {
@@ -140,7 +142,13 @@ func Open(dir string) (*Store, error) {
 		for sc.Scan() {
 			var e Event
 			if json.Unmarshal(sc.Bytes(), &e) == nil {
+				if e.Seq > s.lastSeq {
+					s.lastSeq = e.Seq
+				}
 				s.evs = append(s.evs, e)
+				if len(s.evs) > maxMemEvents {
+					s.evs = s.evs[len(s.evs)-maxMemEvents:]
+				}
 			}
 		}
 		f.Close()
@@ -167,14 +175,35 @@ func writeJSON(p string, v any) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// Unique temp file per write prevents concurrent CLI callers from colliding on p+".tmp".
+	f, err := os.CreateTemp(dir, filepath.Base(p)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	tmp := f.Name()
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // safePath accepts a relative, already-clean path whose every segment is a
@@ -289,8 +318,105 @@ func (s *Store) Delete(id, by string) error {
 	if err != nil {
 		return err
 	}
+	// Scrub historical payload data for the deleted artifact from in-memory events.
+	s.subMu.Lock()
+	for i := range s.evs {
+		if s.evs[i].A == id {
+			s.evs[i].Data = nil
+		}
+	}
+	s.subMu.Unlock()
 	s.emit(Event{A: id, Type: "delete", By: by, Was: m})
 	return os.RemoveAll(s.adir(id))
+}
+
+// GC removes unreferenced blobs and compacts events.jsonl by dropping events
+// belonging to deleted artifacts (keeping only non-sensitive metadata).
+func (s *Store) GC() (removedBlobs int, removedEvents int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	liveArtifacts := map[string]bool{}
+	liveBlobs := map[string]bool{}
+	ents, _ := os.ReadDir(filepath.Join(s.dir, "a"))
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		id := e.Name()
+		if _, err := s.Meta(id); err != nil {
+			continue
+		}
+		liveArtifacts[id] = true
+		vents, _ := os.ReadDir(filepath.Join(s.adir(id), "v"))
+		for _, ve := range vents {
+			if name, ok := strings.CutSuffix(ve.Name(), ".json"); ok {
+				if n, err := strconv.Atoi(name); err == nil {
+					if v, err := s.Version(id, n); err == nil {
+						for _, f := range v.Files {
+							liveBlobs[f.Hash] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	bents, _ := os.ReadDir(filepath.Join(s.dir, "blobs"))
+	for _, be := range bents {
+		if be.IsDir() || strings.HasPrefix(be.Name(), "tmp-") {
+			continue
+		}
+		if !liveBlobs[be.Name()] {
+			if os.Remove(filepath.Join(s.dir, "blobs", be.Name())) == nil {
+				removedBlobs++
+			}
+		}
+	}
+	lp := filepath.Join(s.dir, "events.jsonl")
+	if f, openErr := os.Open(lp); openErr == nil {
+		tmp, tmpErr := os.CreateTemp(s.dir, "events.jsonl.gc-*")
+		if tmpErr != nil {
+			f.Close()
+			return removedBlobs, 0, tmpErr
+		}
+		tmpName := tmp.Name()
+		sc := bufio.NewScanner(f)
+		sc.Buffer(nil, 4<<20)
+		var kept []Event
+		for sc.Scan() {
+			var e Event
+			if json.Unmarshal(sc.Bytes(), &e) != nil {
+				continue
+			}
+			if !liveArtifacts[e.A] {
+				removedEvents++
+				continue
+			}
+			if b, mErr := json.Marshal(e); mErr == nil {
+				_, _ = tmp.Write(append(b, '\n'))
+			}
+			kept = append(kept, e)
+			if len(kept) > maxMemEvents {
+				kept = kept[len(kept)-maxMemEvents:]
+			}
+		}
+		f.Close()
+		_ = tmp.Chmod(0o600)
+		_ = tmp.Close()
+		s.subMu.Lock()
+		if s.log != nil {
+			_ = s.log.Close()
+		}
+		if err = os.Rename(tmpName, lp); err != nil {
+			os.Remove(tmpName)
+			s.log, _ = os.OpenFile(lp, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			s.subMu.Unlock()
+			return removedBlobs, removedEvents, err
+		}
+		s.log, err = os.OpenFile(lp, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		s.evs = kept
+		s.subMu.Unlock()
+	}
+	return removedBlobs, removedEvents, err
 }
 
 func (s *Store) Version(id string, n int) (*Version, error) {
@@ -539,8 +665,12 @@ func (s *Store) Text(id string) (string, string) {
 func (s *Store) emit(e Event) {
 	s.subMu.Lock()
 	defer s.subMu.Unlock()
-	e.Seq, e.Time = len(s.evs)+1, time.Now().UTC()
+	s.lastSeq++
+	e.Seq, e.Time = s.lastSeq, time.Now().UTC()
 	s.evs = append(s.evs, e)
+	if len(s.evs) > maxMemEvents {
+		s.evs = s.evs[len(s.evs)-maxMemEvents:]
+	}
 	delete(s.text, e.A)
 	if b, err := json.Marshal(e); err == nil {
 		s.log.Write(append(b, '\n'))
@@ -583,11 +713,17 @@ func (s *Store) Subscribe(seq int, here string) ([]Event, chan Event) {
 	defer s.subMu.Unlock()
 	ch := make(chan Event, 256)
 	s.subs[ch] = here
-	if seq < 0 || seq > len(s.evs) {
-		seq = len(s.evs)
-	}
 	s.castHere(here)
-	return append([]Event(nil), s.evs[seq:]...), ch
+	if seq < 0 || seq >= s.lastSeq {
+		return nil, ch
+	}
+	var backlog []Event
+	for _, e := range s.evs {
+		if e.Seq > seq {
+			backlog = append(backlog, e)
+		}
+	}
+	return backlog, ch
 }
 
 func (s *Store) Unsubscribe(ch chan Event) {

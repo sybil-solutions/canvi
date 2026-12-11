@@ -13,6 +13,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -52,12 +53,16 @@ var build = func() string {
 
 var rank = map[string]int{"view": 1, "comment": 2, "interact": 3, "edit": 4, "owner": 5}
 
+type peerUIDKey struct{}
+
 type Server struct {
-	st       *Store
-	url      string // public base URL, e.g. https://canvi.example.ts.net
-	addr     string // the loopback address it listens on
-	dev      string // fixed identity for local development and tests
-	machines machineList
+	st         *Store
+	url        string // public base URL, e.g. https://canvi.example.ts.net
+	addr       string // the loopback address it listens on
+	dev        string // fixed identity for local development and tests
+	trustUID   int    // if >= 0 on Linux, require loopback TCP peer UID to match (e.g., 0 for tailscaled)
+	strictHost bool   // if true, refuse requests whose Host is the raw loopback addr when url uses a different host
+	machines   machineList
 }
 
 type ctx struct {
@@ -210,9 +215,19 @@ func (sv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", shell)
 	_, host, _ := strings.Cut(sv.url, "://")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// On Linux with --trust-peer-uid (e.g. 0 for tailscaled), refuse loopback
+		// connections from other local UIDs so unprivileged processes cannot spoof
+		// Tailscale-User-Login headers.
+		if sv.trustUID >= 0 {
+			uid, ok := r.Context().Value(peerUIDKey{}).(int)
+			if !ok || uid != sv.trustUID {
+				http.Error(w, "untrusted local peer", http.StatusForbidden)
+				return
+			}
+		}
 		// A name that is not ours means another site's name was pointed at this
 		// address (DNS rebinding) to make its pages same-origin with the API.
-		if r.Host != host && r.Host != sv.addr {
+		if r.Host != host && (sv.strictHost || r.Host != sv.addr) {
 			http.Error(w, "unknown host", http.StatusMisdirectedRequest)
 			return
 		}
@@ -818,11 +833,13 @@ func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 				}
 			}
 			if i < len(was) {
-				if w, _ := was[i].(map[string]any); m["by"] != w["by"] || m["text"] != w["text"] || (m["agent"] == true) != (w["agent"] == true) {
+				if w, _ := was[i].(map[string]any); m["by"] != w["by"] || m["text"] != w["text"] || m["time"] != w["time"] || (m["agent"] == true) != (w["agent"] == true) {
 					return bad("a message cannot be changed once sent")
 				}
 			} else if m["by"] != c.login || str(m["text"]) == "" {
 				return bad("a message is signed with your own login")
+			} else if m["agent"] == true && c.actor["thread"] == "" {
+				return bad("only an active agent thread can mark a comment as from an agent")
 			}
 		}
 		return nil
@@ -967,7 +984,7 @@ func (sv *Server) seedTypes() error {
 	return nil
 }
 
-func serve(dir, addr, url, dev string) error {
+func serve(dir, addr, url, dev string, trustUID int, strictHost bool) error {
 	host, _, err := net.SplitHostPort(addr)
 	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
 		return fmt.Errorf("listen on a loopback address and put `tailscale serve` in front: identity comes from its headers")
@@ -976,10 +993,39 @@ func serve(dir, addr, url, dev string) error {
 	if err != nil {
 		return err
 	}
-	sv := &Server{st: st, url: strings.TrimRight(url, "/"), addr: addr, dev: dev, machines: machineList{nodes: map[string]machine{}}}
+	sv := &Server{
+		st:         st,
+		url:        strings.TrimRight(url, "/"),
+		addr:       addr,
+		dev:        dev,
+		trustUID:   trustUID,
+		strictHost: strictHost,
+		machines:   machineList{nodes: map[string]machine{}},
+	}
 	if err := sv.seedTypes(); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "canvi: serving %s on %s (data in %s)\n", sv.url, addr, dir)
-	return (&http.Server{Addr: addr, Handler: sv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}).ListenAndServe()
+	extra := ""
+	if trustUID >= 0 {
+		extra += fmt.Sprintf(", trust-peer-uid=%d", trustUID)
+	}
+	if strictHost {
+		extra += ", strict-host"
+	}
+	fmt.Fprintf(os.Stderr, "canvi: serving %s on %s (data in %s%s)\n", sv.url, addr, dir, extra)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           sv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	if trustUID >= 0 {
+		srv.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+			if uid, ok := loopbackPeerUID(c.LocalAddr(), c.RemoteAddr()); ok {
+				return context.WithValue(ctx, peerUIDKey{}, uid)
+			}
+			return context.WithValue(ctx, peerUIDKey{}, -1)
+		}
+	}
+	return srv.ListenAndServe()
 }

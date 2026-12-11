@@ -62,7 +62,7 @@
     }
     b.root.innerHTML = `<style data-fixed>${BASE}</style>${fixed}${body}`
     for (const l of b.root.querySelectorAll('link[href^="https://fonts.googleapis.com/"]')) // fonts only register at document level
-      if (!document.head.querySelector(`link[href="${l.href}"]`)) document.head.append(l.cloneNode())
+      if (![...document.head.querySelectorAll('link')].some(x => x.href === l.href)) document.head.append(l.cloneNode())
     return b
   }
 
@@ -502,7 +502,7 @@
       const href = e.composedPath().find(n => n.tagName === 'A')?.getAttribute('href')
       const to = href && href.replace(/^\.\//, '').split('#')[0]
       if (to && boards.has(to)) return show(to)
-      if (href && /^https?:/.test(href)) return void open(href, '_blank', 'noopener')
+      if (href && /^https?:/.test(href)) return void parent.postMessage({ canvi: 'open', url: href }, '*')
       host.classList.remove('hint') // like Figma: a click on nothing shows where the links are
       void host.offsetWidth
       host.classList.add('hint')
