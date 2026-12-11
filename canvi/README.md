@@ -108,6 +108,11 @@ in the instructions file the harness reads at the start of each session
   `t3 thread start`, or resumes it with `t3 thread send`. An agent answers with
   `canvi chat reply ARTIFACT SESSION "response"`; the reply appears in the rail.
   Chats are not visible to other artifact editors.
+- When the artifact has a publishing thread on that machine, its T3 project,
+  provider and model are inherited, so chat does not depend on a default model
+  configured for the service's home directory. `canvi node --project DIR`,
+  `CANVI_PROJECT`, `CANVI_T3_PROVIDER` and `CANVI_T3_MODEL` override this.
+  Provider and model apply together; use ids from that machine's T3 settings.
 - An agent in a T3 thread runs `canvi publish`. The command reads
   `T3CODE_THREAD_ID` and records (machine, thread, who published) on the
   artifact.

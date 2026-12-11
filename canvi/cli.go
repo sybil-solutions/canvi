@@ -681,9 +681,6 @@ func (c *client) node(project string) {
 	if project == "" {
 		project = os.Getenv("CANVI_PROJECT")
 	}
-	if project == "" {
-		project = must(os.Getwd())
-	}
 	cur := home(".local", "state", "canvi", "cursor")
 	since := -1
 	if b, err := os.ReadFile(cur); err == nil {
