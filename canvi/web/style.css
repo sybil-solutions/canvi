@@ -95,6 +95,41 @@ html, body, #app { height: 100%; }
 .dialog::backdrop { background: rgba(0, 0, 0, .55); }
 .dialog h3 { margin: 0 0 14px; font-size: 18px; }
 .dialog .row { margin-top: 12px; }
+.backup-link { display: block; width: 100%; height: 34px; padding: 0 10px; box-shadow: none; color: var(--muted); text-align: left; }
+.backup-link:hover { color: var(--text); background: rgba(255,255,255,.06); }
+.transport-dialog { width: min(560px, calc(100% - 32px)); max-height: min(760px, calc(100dvh - 48px)); overflow-y: auto; }
+.transport-dialog h4 { margin: 22px 0 9px; font-size: 14px; }
+.transport-dialog > p { color: var(--muted); line-height: 1.55; }
+.command-row { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 8px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
+.command-row code { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 12px; }
+.command-row button { flex: none; height: 28px; padding: 0 8px; box-shadow: none; color: var(--muted); }
+.download-site { display: inline-flex; align-items: center; height: 34px; margin-top: 12px; padding: 0 12px; border-radius: 8px; color: var(--on-accent); text-decoration: none; }
+.rail-head { display: flex; align-items: start; gap: 8px; padding: 16px; border-bottom: 1px solid var(--line); }
+.rail-head > div { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 5px; }
+.rail-head b { font-size: 14px; }
+.rail-head .dim { font-size: 11px; line-height: 1.5; }
+.chat-switch { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.chat-switch select { flex: 1; min-width: 0; }
+.chat-switch > .dim { flex: none; font-size: 10px; }
+.chat-new { display: flex; flex-direction: column; gap: 9px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.chat-new label { color: var(--muted); font-size: 12px; }
+.chat-new p { margin: 4px 0 0; font-size: 12px; line-height: 1.55; }
+.chat-history { display: flex; flex-direction: column; gap: 12px; padding: 16px 12px; }
+.chat-msg { max-width: 92%; align-self: flex-end; padding: 9px 11px; border-radius: 10px 10px 3px 10px; background: var(--accent); color: var(--on-accent); }
+.chat-msg.agent { align-self: flex-start; border-radius: 10px 10px 10px 3px; background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+.chat-by { margin-bottom: 5px; font-size: 10px; font-weight: 600; opacity: .7; }
+.chat-text { overflow-wrap: anywhere; white-space: pre-wrap; font-size: 13px; line-height: 1.55; }
+.chat-status { color: var(--muted); font-size: 11px; }
+.chat-error { color: var(--red); overflow-wrap: anywhere; font-size: 11px; line-height: 1.5; }
+.chat-history > button { align-self: flex-start; font-size: 12px; }
+.chat-compose { margin-top: auto; padding: 12px; border-top: 1px solid var(--line); background: var(--bg); }
+.chat-compose textarea { width: 100%; resize: vertical; min-height: 72px; max-height: 200px; }
+.chat-compose .row { margin-top: 8px; }
+.chat-compose .dim { font-size: 10px; }
+.chat-compose button { flex: none; }
+.rail.chat { flex-direction: column; overflow-y: auto; }
+.rail.chat:not([hidden]) { display: flex; }
+.rail.chat[hidden] { display: none; }
 
 /* Printing is of the page shown, without the shell around it. */
 @media print { .side, .top, .rail { display: none !important; } #app { display: block; } }

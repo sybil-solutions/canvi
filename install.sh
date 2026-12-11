@@ -92,7 +92,7 @@ if command -v systemctl >/dev/null; then
   mkdir -p ~/.config/systemd/user
   if $bin doctor 2>/dev/null | grep -q '^ok *t3 command'; then
     units=canvi-node
-    unit canvi-node "Canvi: deliver comments to T3 threads on this machine" node
+    unit canvi-node "Canvi: deliver comments and machine chats to T3 on this machine" node
   fi
   if [ "$ROLE" = server ]; then
     units="canvi $units"

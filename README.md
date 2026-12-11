@@ -24,6 +24,19 @@ your Tailscale identity is your login.
 - **Comments that reach the agent.** Point at something on the page, write a
   comment, press **Send to agent**. It arrives in the agent session that
   published the page, as that session's next turn.
+- **Chat with your machines.** The **Chat** rail starts a dedicated T3 thread
+  on an online machine or sends another prompt to it. Chat history belongs to
+  the artifact and is private to the person who started it.
+- **Useful editors.** Sheets have range styling, alignment, number formats,
+  fill colours, formula-aware fill down, row/column tools and CSV import.
+  Documents hold image and video uploads, captions, sizing, and YouTube/Vimeo
+  embeds that load only after Play is pressed.
+- **Backups across the tailnet.** `canvi backup` replicates timestamped,
+  verified archives to your configured machines; restore is always to a new
+  folder, never over live data.
+- **Publish anywhere.** Plain pages, documents with media, and read-only
+  sheets export as static sites. `canvi site github` publishes an existing
+  repository with your own `gh` login, without force-pushing.
 - **Save what you see.** Any item saves as a PNG or a PDF, prints, or downloads
   as the HTML it was written in. On a design canvas that is the selected
   artboard at full size, or every artboard as a page of one PDF.
@@ -38,6 +51,9 @@ your Tailscale identity is your login.
 - **Pages are sandboxed.** A published page is untrusted code: it has no
   origin, no cookies, no access to the API, and no network beyond its own
   files and a short list of script and font CDNs.
+- Only an artifact's editor can start a machine chat. The chat is visible only
+  to its owner, prompt text is signed by their tailnet login, and a reply is
+  accepted only from the matching T3 thread on the chosen machine.
 - **Any agent can use it.** The interface is a command line and a skill file.
   Nothing is specific to one model or harness.
 
@@ -89,6 +105,10 @@ To try it on one machine with no tailnet, give it a stand-in identity:
 | `canvi ls`, `canvi log ID`, `canvi restore ID N`, `canvi rm ID --yes` | list, history, bring back a version, delete |
 | `canvi share ID [--access tailnet\|private] [--grant who=role] [--revoke who]` | who may see and do what |
 | `canvi doc set\|get\|update\|ls\|load\|rm ID PATH` | the small JSON documents a page keeps its state in |
+| `canvi site export ID --dir DIR` | write a static-site bundle for any host |
+| `canvi site github ID --repo OWNER/REPO` | publish to GitHub Pages on the chosen branch |
+| `canvi backup [copy\|list]`, `canvi backup restore MACHINE BACKUP` | replicate, inspect and safely restore tailnet snapshots |
+| `canvi chat ls\|reply ID SESSION` | read a machine chat or answer from its agent |
 | `canvi comment ls\|add\|reply\|resolve\|send ID` | read and answer comment threads |
 | `canvi events`, `canvi node`, `canvi doctor`, `canvi skill` | follow changes, deliver comments, check the setup, print the skill |
 
@@ -130,15 +150,14 @@ remain are limits of the design, written down under
 
     cd canvi && go build -o canvi . && node test/e2e.mjs      # needs Node 22+ and chromium
 
-There are no unit tests. All 49 tests start the real server, drive it with the
+There are no unit tests. All 60 tests start the real server, drive it with the
 real command line as an agent would, and open real pages in headless Chromium
 as a person would. Only the `t3` command is replaced by a stub.
 
 ## What is in this repository
 
-- [`canvi/`](canvi/) is the program: about 2,100 lines of Go and 1,300 of
-  JavaScript. [`canvi/README.md`](canvi/README.md) explains how it is put
-  together.
+- [`canvi/`](canvi/) is the program: a small standard-library Go server and plain JavaScript.
+  [`canvi/README.md`](canvi/README.md) explains how it is put together.
 - [`install.sh`](install.sh) sets one machine up; [`deploy.sh`](deploy.sh)
   builds from a checkout and does the same on a list of machines.
 - [`canvi/skills/`](canvi/skills/) holds the two skills.
