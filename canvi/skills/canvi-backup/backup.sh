@@ -9,7 +9,8 @@ op=copy
 if [ "$#" -gt 0 ]; then case $1 in copy|list|restore) op=$1; shift ;; esac; fi
 
 valid() { declare -F "$1" >/dev/null || { echo "FAIL $1 is not a machine in the fleet file" >&2; return 1; }; }
-archive() { "$server" 'tar -czf - --exclude="./blobs/tmp-*" --exclude="./backups" -C "$HOME/.local/share/canvi" .'; }
+# GNU tar exits 1 when a live file changes mid-read; tolerate 0 or 1 so live backups stay reliable.
+archive() { "$server" 'tar -czf - --warning=no-file-changed --exclude="./blobs/tmp-*" --exclude="./backups" -C "$HOME/.local/share/canvi" . || rc=$?; [ "${rc:-0}" -le 1 ]'; }
 destdir='$HOME/.local/share/canvi/backups'
 
 copy_one() {
