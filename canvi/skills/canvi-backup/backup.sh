@@ -1,0 +1,53 @@
+#!/bin/bash
+# Keep timestamped, verified copies of the Canvi host's data on the tailnet.
+# Nothing live is stopped or overwritten. Restore always goes to a new folder.
+set -euo pipefail
+. "${CANVI_FLEET:-$HOME/.config/canvi/fleet}"
+: "${server:?set server in ~/.config/canvi/fleet}"
+: "${machines:?set machines in ~/.config/canvi/fleet}"
+op=copy
+if [ "$#" -gt 0 ]; then case $1 in copy|list|restore) op=$1; shift ;; esac; fi
+
+valid() { declare -F "$1" >/dev/null || { echo "FAIL $1 is not a machine in the fleet file" >&2; return 1; }; }
+archive() { "$server" 'tar -czf - --exclude="./blobs/tmp-*" --exclude="./backups" -C "$HOME/.local/share/canvi" .'; }
+destdir='$HOME/.local/share/canvi/backups'
+
+copy_one() {
+  builtin local m=$1 stamp=$2 name=canvi-$2.tar.gz
+  valid "$m"
+  echo "== $m · $name"
+  "$m" "mkdir -p $destdir"
+  archive | "$m" "cat > $destdir/$name.tmp && mv $destdir/$name.tmp $destdir/$name"
+  "$m" "tar -tzf $destdir/$name >/dev/null && ls -lh $destdir/$name"
+  # Never keep more than ten copies on a machine; the newest are kept.
+  "$m" "ls -1t $destdir/canvi-*.tar.gz 2>/dev/null | tail -n +11 | while IFS= read -r old; do rm -f -- \"\$old\"; done"
+}
+
+case "$op" in
+  copy)
+    stamp=$(date -u +%Y%m%d-%H%M%S)
+    targets=("$@")
+    if [ "$#" -eq 0 ]; then targets=($machines); fi
+    for m in "${targets[@]}"; do copy_one "$m" "$stamp"; done
+    echo "Backup complete. Archives include artifacts, versions, documents and the content-signing key."
+    ;;
+  list)
+    targets=("$@")
+    if [ "$#" -eq 0 ]; then targets=($machines); fi
+    for m in "${targets[@]}"; do
+      valid "$m"
+      echo "== $m"
+      "$m" "ls -lh $destdir/canvi-*.tar.gz 2>/dev/null || echo '(no backups yet)'"
+    done
+    ;;
+  restore)
+    [ "$#" -eq 2 ] || { echo 'usage: canvi backup restore MACHINE canvi-TIMESTAMP.tar.gz' >&2; exit 2; }
+    m=$1
+    case $2 in canvi-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].tar.gz) name=$2 ;; *) echo 'the backup must be named canvi-TIMESTAMP.tar.gz' >&2; exit 2 ;; esac
+    valid "$m"
+    dest='$HOME/.local/share/canvi-restores/'${name%.tar.gz}
+    "$m" "test -f $destdir/$name && mkdir -p $dest && tar -xzf $destdir/$name -C $dest && echo 'Restored to $dest'"
+    echo "The live canvas was not changed. Review the restored folder before pointing canvi serve --data at it."
+    ;;
+  *) echo 'usage: canvi backup [copy|list] [MACHINE...] | canvi backup restore MACHINE BACKUP' >&2; exit 2 ;;
+esac

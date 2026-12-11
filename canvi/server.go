@@ -53,10 +53,11 @@ var build = func() string {
 var rank = map[string]int{"view": 1, "comment": 2, "interact": 3, "edit": 4, "owner": 5}
 
 type Server struct {
-	st   *Store
-	url  string // public base URL, e.g. https://canvi.example.ts.net
-	addr string // the loopback address it listens on
-	dev  string // fixed identity for local development and tests
+	st       *Store
+	url      string // public base URL, e.g. https://canvi.example.ts.net
+	addr     string // the loopback address it listens on
+	dev      string // fixed identity for local development and tests
+	machines machineList
 }
 
 type ctx struct {
@@ -171,6 +172,8 @@ func (sv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/me", sv.api(0, func(w http.ResponseWriter, r *http.Request, c *ctx) {
 		ok(w, map[string]string{"login": c.login, "url": sv.url})
 	}))
+	mux.HandleFunc("GET /api/machines", sv.api(0, sv.machines.list))
+	mux.HandleFunc("POST /api/machines/heartbeat", sv.api(0, sv.machines.heartbeat))
 	mux.HandleFunc("GET /api/a", sv.api(0, sv.list))
 	mux.HandleFunc("POST /api/a", sv.api(0, sv.create))
 	mux.HandleFunc("GET /api/a/{id}", sv.api(1, sv.get))
@@ -186,6 +189,8 @@ func (sv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/a/{id}/v", sv.api(4, sv.commit))
 	mux.HandleFunc("GET /api/a/{id}/f/{path...}", sv.api(1, sv.file))
 	mux.HandleFunc("GET /api/a/{id}/view", sv.api(1, sv.view))
+	mux.HandleFunc("GET /api/a/{id}/site.zip", sv.api(1, sv.siteZip))
+	mux.HandleFunc("GET /api/a/{id}/chat/{path...}", sv.api(4, sv.chatGet))
 	mux.HandleFunc("GET /api/a/{id}/d/{path...}", sv.api(1, sv.docGet))
 	mux.HandleFunc("PUT /api/a/{id}/d/{path...}", sv.api(1, sv.docPut))
 	mux.HandleFunc("PATCH /api/a/{id}/d/{path...}", sv.api(1, sv.docPut))
@@ -196,7 +201,7 @@ func (sv *Server) Handler() http.Handler {
 	web, _ := fs.Sub(assets, "web")
 	static := http.FileServerFS(web)
 	shell := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		http.ServeFileFS(w, r, web, "index.html")
 	}
 	mux.Handle("GET /_/", http.StripPrefix("/_/", static))
@@ -669,7 +674,7 @@ func (sv *Server) content(w http.ResponseWriter, r *http.Request) {
 		"script-src "+inline+own+" "+sv.url+"/_/rt.js "+sv.url+"/_/shot.js"+cdn+"; "+
 		"style-src 'unsafe-inline' "+own+" "+sv.url+"/_/kit.css https://fonts.googleapis.com; font-src data: "+own+" "+sv.url+"/_/hanken.woff2 https://fonts.gstatic.com; "+
 		"img-src data: blob: "+own+"; media-src data: blob: "+own+"; connect-src "+own+" "+sv.url+"/_/kit.css "+sv.url+"/_/hanken.woff2 https://fonts.googleapis.com https://fonts.gstatic.com; "+ // a page reads its own fonts to draw itself as a picture
-		"frame-src 'none'; form-action 'none'; webrtc 'block'; base-uri "+own+"; frame-ancestors "+sv.url)
+		"frame-src https://www.youtube-nocookie.com https://player.vimeo.com; form-action 'none'; webrtc 'block'; base-uri "+own+"; frame-ancestors "+sv.url)
 	if content {
 		h.Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
 	}
@@ -709,6 +714,8 @@ func docRule(p, login string) (read, write int) {
 		return 9, 9
 	case seg[0] == "_comments":
 		return 1, 2
+	case seg[0] == "_chats":
+		return 4, 4
 	case strings.HasPrefix(seg[0], "_"):
 		return 4, 4
 	}
@@ -723,12 +730,22 @@ func (sv *Server) docGet(w http.ResponseWriter, r *http.Request, c *ctx) {
 		return
 	}
 	if strings.HasSuffix(raw, "/") { // a trailing slash lists a collection
-		ok(w, sv.st.ListDocs(c.m.ID, p))
+		docs := sv.st.ListDocs(c.m.ID, p)
+		if strings.HasPrefix(p, "_chats") {
+			visible := docs[:0]
+			for _, d := range docs {
+				if chatVisible(d.Data, c.login) {
+					visible = append(visible, d)
+				}
+			}
+			docs = visible
+		}
+		ok(w, docs)
 		return
 	}
 	d, err := sv.st.GetDoc(c.m.ID, p)
-	if err != nil {
-		failErr(w, err)
+	if err != nil || (strings.HasPrefix(p, "_chats/") && !chatVisible(d.Data, c.login)) {
+		fail(w, 404, "not found")
 		return
 	}
 	ok(w, d)
@@ -760,6 +777,9 @@ func (sv *Server) docPut(w http.ResponseWriter, r *http.Request, c *ctx) {
 	// while it waits to be delivered. Keys are matched exactly, so no reader can
 	// be shown a second copy of a field under another spelling.
 	check := func(old, new json.RawMessage) error {
+		if strings.HasPrefix(p, "_chats/") {
+			return chatCheck(c, old, new)
+		}
 		if !strings.HasPrefix(p, "_comments/") {
 			return nil
 		}
@@ -863,6 +883,9 @@ func (sv *Server) events(w http.ResponseWriter, r *http.Request, c *ctx) {
 			if rd, _ := docRule(p, c.login); role(m, c.login) < rd {
 				return
 			}
+			if strings.HasPrefix(p, "_chats/") && !chatEventVisible(d["data"], c.login) {
+				return
+			}
 			// A replay tells a returning client where each document stands now.
 			// What a document used to say, or said before it was deleted, is gone.
 			if cur, err := sv.st.GetDoc(e.A, p); replay && !(err != nil && d["deleted"] == true) && !(err == nil && fmt.Sprint(d["v"]) == fmt.Sprint(cur.V) && sameJSON(d["data"], cur.Data)) {
@@ -953,7 +976,7 @@ func serve(dir, addr, url, dev string) error {
 	if err != nil {
 		return err
 	}
-	sv := &Server{st: st, url: strings.TrimRight(url, "/"), addr: addr, dev: dev}
+	sv := &Server{st: st, url: strings.TrimRight(url, "/"), addr: addr, dev: dev, machines: machineList{nodes: map[string]machine{}}}
 	if err := sv.seedTypes(); err != nil {
 		return err
 	}

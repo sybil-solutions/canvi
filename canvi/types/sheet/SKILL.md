@@ -12,14 +12,24 @@ and you change it with `canvi doc`.
   cells of columns A, B, C… Leave a cell out to keep it empty.
 - Numbers are JSON numbers, not strings. A string starting with `=` is a
   formula: `+ - * /`, brackets, cell references (`B2`), and `SUM`, `AVG`,
-  `MIN`, `MAX`, `COUNT` over cells and ranges (`=SUM(B1:B9)`). References use
-  the row's position, so keep `pos` values 1, 2, 3… when formulas refer to rows.
+  `MIN`, `MAX`, `COUNT`, `COUNTA`, `PRODUCT`, `MEDIAN`, `ROUND` over cells
+  and ranges (`=SUM(B1:B9)`). References use the row's position, so keep `pos`
+  values 1, 2, 3… when formulas refer to rows. `$A$1` is an absolute reference.
+- `_fmt` is an optional per-cell style map: `{"_fmt":{"b":{"b":true,"i":true,"u":true,"align":"right","nf":"currency","color":"#ece6da","bg":"#35312b","wrap":true}}}`.
+  Styles are `b`, `i`, `u`, `wrap`; `align` is left/center/right; `nf` is
+  number/currency/percent. Colours are six-digit hex. Ordinary cell edits keep
+  `_fmt` intact; when restructuring a column, move its style with its value.
 
 ```
 canvi new sheet --title "Trip budget"                      # prints the id
 canvi doc set ID meta/sheet '{"cols":["Item","Cost","Qty","Total"]}'
 canvi doc load ID rows rows.json                           # {"r1": {"pos":1,"a":"Flights","b":420,"c":2,"d":"=B1*C1"}, ...}
 ```
+
+People also select ranges, format and align cells, fill a formula down with
+relative references adjusted, insert/delete rows and columns, and import or
+download CSV. `canvi site export ID --dir site` exports a read-only sheet
+with its current formulas for a static host.
 
 To change one cell without touching the rest of its row:
 `canvi doc update ID rows/r1 '{"b": 450}'`. To read what people entered:

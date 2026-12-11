@@ -165,6 +165,7 @@ async function drawSide(current) {
       s.items.length > 0 && $('div', { className: 'label', textContent: 'Recent' }),
       $('nav', { className: 'menu' }, s.items.map(a => link('/a/' + a.id, a.id === current, a.title)))),
     backdrop(),
+    $('button', { className: 'backup-link', textContent: 'Backup', title: 'Back up the canvas across your tailnet', onclick: backups }),
     $('div', { className: 'me dim hush', textContent: me.login, title: 'Signed in through Tailscale' }))
 }
 // Where its owner keeps a thing: in a folder, which is only a name, or in the archive.
@@ -367,11 +368,32 @@ function pdf(pages) {
   return new Blob(out, { type: 'application/pdf' })
 }
 
+// ---- backup and static publishing
+
+const commandRow = (text, title) => $('div', { className: 'command-row' },
+  $('code', { textContent: text, title }),
+  $('button', { textContent: 'Copy', onclick: async e => { await navigator.clipboard?.writeText(text); e.currentTarget.textContent = 'Copied'; setTimeout(() => (e.currentTarget.textContent = 'Copy'), 1400) } }))
+
+function backups() {
+  const dlg = $('dialog', { className: 'dialog transport-dialog' })
+  fill(dlg,
+    $('h3', { textContent: 'A backup on every machine' }),
+    $('p', { textContent: 'Canvi makes one timestamped archive of the host’s artifacts, versions, documents and signing key, verifies it, and keeps the ten newest copies on each configured tailnet machine. Your live canvas keeps running.' }),
+    $('h4', { textContent: 'Back up the fleet now' }), commandRow('canvi backup', 'Run on a machine with your fleet configuration'),
+    $('h4', { textContent: 'See the copies' }), commandRow('canvi backup list', 'Show backups on every configured machine'),
+    $('p', { className: 'dim', textContent: 'Machines and connection methods come from ~/.config/canvi/fleet. Restore is deliberately to a new folder, never over live data: canvi backup restore MACHINE BACKUP.' }),
+    $('div', { className: 'row' }, $('span', { className: 'grow' }), $('button', { className: 'go', textContent: 'Done', onclick: () => dlg.close() })))
+  dlg.addEventListener('close', () => dlg.remove())
+  document.body.append(dlg)
+  dlg.showModal()
+}
+
 // ---- viewer
 
 async function viewer(id) {
   let a = await api('GET', '/a/' + id)
-  let view, versions = [], threads = [], seen = 0, live = false, railOpen = false, anchor = '', here = [], link = '', saving
+  let view, versions = [], threads = [], seen = 0, live = false, railOpen = false, railMode = 'comments', anchor = '', here = [], link = '', saving
+  let machines = [], chats = [], chatSession = null, chatUnread = 0
   const own = new Set() // versions this page wrote without asking for a reload
   const canEdit = () => a.role === 'edit' || a.role === 'owner'
   const frame = $('iframe', { className: 'frame', sandbox: 'allow-scripts allow-forms allow-modals allow-downloads', allow: 'fullscreen', title: a.title, onload: () => frame.src && fresh === id && (frame.blur(), frame.focus()) }) // once its page is in it, not while it is still blank
@@ -433,6 +455,10 @@ async function viewer(id) {
     if (ev.type === 'delete') return go('/')
     if (ev.type === 'here') return (here = ev.data.filter(l => l !== me.login)), drawBar()
     if (ev.type === 'doc' && ev.data.path.startsWith('_comments/')) return loadThreads()
+    if (ev.type === 'doc' && ev.data.path.startsWith('_chats/')) {
+      if (!(railOpen && railMode === 'chat')) { chatUnread++; drawBar() }
+      return loadChat(false)
+    }
     if (ev.type === 'doc') return post({ canvi: 'event', event: ev })
     const was = a.title
     a = await api('GET', '/a/' + id)
@@ -470,7 +496,12 @@ async function viewer(id) {
         $('div', { className: 'sheet menu' }, ['PNG', 'PDF', 'Print'].map(k => $('button', { textContent: k, disabled: !!saving, onclick: () => saveAs(k.toLowerCase()) })),
           !a.type && $('a', { href: `/api/a/${id}/f/index.html?v=${view.v}`, download: fileName() + '.html', textContent: 'HTML' }))),
       a.role === 'owner' && filing(a, b => ((a = b), drawBar(), drawSide(id)), a.archived ? 'Archived' : a.folder || 'Move'),
-      $('button', { className: railOpen ? 'on' : '', textContent: `Comments ${threads.filter(t => !t.data.resolved).length || ''}`, onclick: () => ((railOpen = !railOpen), drawBar(), drawRail()) }),
+      $('details', { className: 'pop transport' }, $('summary', { textContent: 'Export' }),
+        $('div', { className: 'sheet menu' },
+          $('button', { textContent: 'Tailnet backup', onclick: backups }),
+          (!a.type || ['doc', 'sheet'].includes(a.type)) && $('button', { textContent: 'Static site publishing', onclick: publishSite }))),
+        $('button', { className: railOpen && railMode === 'chat' ? 'on' : '', textContent: `Chat ${chatUnread || ''}`, hidden: !canEdit(), onclick: () => { const show = !(railOpen && railMode === 'chat'); railOpen = show; railMode = 'chat'; if (show) { chatUnread = 0; loadChat() }; drawBar(); drawRail() } }),
+      $('button', { className: railOpen && railMode === 'comments' ? 'on' : '', textContent: `Comments ${threads.filter(t => !t.data.resolved).length || ''}`, onclick: () => { railOpen = !(railOpen && railMode === 'comments'); railMode = 'comments'; drawBar(); drawRail() } }),
       a.role === 'owner' && $('button', { className: 'go', textContent: 'Share', onclick: share }))
     // A page cannot open links itself. The viewer sees where one leads, then decides.
     fill(note,
@@ -522,7 +553,7 @@ async function viewer(id) {
   // ---- comments: documents in the _comments collection
   const save = (t, data) => api('PUT', `/a/${id}/d/_comments/${t.id}`, data).catch(e => alert(e.message))
   const say = text => ({ by: me.login, text, time: new Date().toISOString() })
-  function drawRail() {
+  function drawCommentsRail() {
     rail.hidden = !railOpen
     if (!railOpen) return
     const box = $('textarea', { placeholder: 'Add a comment…', rows: 2 })
@@ -555,6 +586,92 @@ async function viewer(id) {
       }))
   }
 
+  // ---- machine chat: persistent owner-private sessions on the artifact
+  const closeRail = () => { railOpen = false; drawBar(); drawRail() }
+  async function loadChat(pickLatest = false) {
+    if (!canEdit()) return
+    ;[machines, chats] = await Promise.all([api('GET', '/machines'), api('GET', `/a/${id}/chat/`).catch(e => (e.status === 403 ? [] : Promise.reject(e)))])
+    chats.sort((a, b) => b.time.localeCompare(a.time))
+    if (pickLatest && (!chatSession || !chats.some(t => t.id === chatSession))) chatSession = chats[0]?.id || null
+    drawBar(); drawRail()
+  }
+  function drawRail() {
+    rail.hidden = !railOpen
+    rail.classList.toggle('chat', railMode === 'chat')
+    if (!railOpen) return
+    if (railMode === 'comments') return drawCommentsRail()
+    const had = rail.querySelector('.agent-composer')?.value || ''
+    const current = chats.find(t => t.id === chatSession)
+    const box = $('textarea', { className: 'agent-composer', placeholder: current ? 'Ask this machine…' : 'What should your agent do?', rows: 3, disabled: !current && !machines.length })
+    box.value = had
+    const send = async () => {
+      const text = box.value.trim()
+      if (!text) return
+      const now = new Date().toISOString()
+      try {
+        if (current) {
+          await api('PUT', `/a/${id}/d/_chats/${current.id}`, { ...current.data, agent: 'requested', error: '', msgs: [...current.data.msgs, { by: me.login, text, time: now }] })
+          chatSession = current.id
+        } else {
+          const host = rail.querySelector('.machine-select')?.value
+          if (!host) return
+          const sid = Math.random().toString(36).slice(2, 12)
+          const title = text.replace(/\s+/g, ' ').slice(0, 80)
+          await api('PUT', `/a/${id}/d/_chats/${sid}`, { host, owner: me.login, title, agent: 'requested', msgs: [{ by: me.login, text, time: now }] })
+          chatSession = sid
+        }
+        box.value = ''
+        chatUnread = 0
+        await loadChat()
+      } catch (e) { alert('Could not send: ' + e.message) }
+    }
+    box.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send() } }
+    const session = current?.data
+    const state = { requested: `Waiting for ${session?.host || 'the machine'}`, delivered: `Connected to ${session?.host}`, failed: 'Delivery failed' }[session?.agent]
+    fill(rail,
+      $('div', { className: 'rail-head' }, $('div', {}, $('b', { textContent: 'Agent chat' }), $('span', { className: 'dim', textContent: current ? (session.thread ? 'Dedicated session · ready for another prompt' : 'Starting a dedicated T3 session') : 'A new session on one of your machines' })), $('button', { className: 'quiet icon', title: 'Close chat', textContent: '×', onclick: closeRail })),
+      $('div', { className: 'chat-switch' },
+        $('select', { 'aria-label': 'Chat session', onchange: e => { chatSession = e.target.value || null; drawRail() } },
+          $('option', { value: '', textContent: 'New chat…', selected: !current }),
+          chats.map(t => $('option', { value: t.id, textContent: t.data.title, selected: t.id === chatSession }))),
+        $('span', { className: 'dim', textContent: machines.length ? `${machines.length} online` : 'No machines online', title: machines.map(m => m.host).join(', ') })),
+      current && $('div', { className: 'chat-history' }, session.msgs.map(m => $('div', { className: 'chat-msg' + (m.agent ? ' agent' : '') },
+        $('div', { className: 'chat-by', textContent: m.agent ? 'Agent' : 'You', title: m.time }),
+        $('div', { className: 'chat-text', textContent: m.text }))),
+        state && $('div', { className: 'chat-status' + (session.agent === 'failed' ? ' error' : ''), textContent: state }),
+        session.error && $('div', { className: 'chat-error', textContent: session.error }),
+        session.agent === 'failed' && $('button', { textContent: 'Try delivery again', onclick: () => api('PUT', `/a/${id}/d/_chats/${current.id}`, { ...session, agent: 'requested', error: '' }).then(() => loadChat()) })),
+      !current && $('div', { className: 'chat-new' },
+        $('label', { textContent: 'Machine' }),
+        $('select', { className: 'machine-select', 'aria-label': 'Machine' }, machines.map(m => $('option', { value: m.host, textContent: m.host }))),
+        !machines.length && $('p', { className: 'dim', textContent: 'No online machines. Run `canvi node --project DIR` on a machine with T3 to make it available.' }),
+        $('p', { className: 'dim', textContent: 'This starts a dedicated T3 thread on the selected machine. Your prompt and its replies stay on this artifact.' })),
+      $('div', { className: 'chat-compose' }, box,
+        $('div', { className: 'row' }, $('span', { className: 'dim grow', textContent: 'Ctrl/⌘ + Enter to send' }), $('button', { className: 'go', textContent: current ? 'Send to ' + session.host : 'Start chat', disabled: !current && !machines.length, onclick: send }))))
+  }
+
+  // ---- static site publishing: export here, deploy explicitly with your own credentials
+  function publishSite() {
+    const dlg = $('dialog', { className: 'dialog transport-dialog' })
+    const typed = a.type === 'doc' || a.type === 'sheet'
+    fill(dlg,
+      $('h3', { textContent: 'Publish a static site' }),
+      $('p', { textContent: typed ? `This exports ${a.type === 'doc' ? 'the document and its media' : 'the current sheet and formulas'} as a read-only site, with no Canvi API or login required.` : 'Download the exact files of this page, ready for any static host.' }),
+      $('a', { className: 'go download-site', href: `/api/a/${id}/site.zip?v=${view.v}`, download: `${fileName()}-v${view.v}.zip`, textContent: `Download site.zip · v${view.v}` }),
+      $('h4', { textContent: 'GitHub Pages' }),
+      $('p', { className: 'dim', textContent: 'With gh authenticated on your machine. Only the chosen Pages branch is updated; nothing is force-pushed.' }),
+      commandRow(`canvi site github ${id} --repo OWNER/REPO`, 'Publish this artifact with your GitHub account'),
+      $('h4', { textContent: 'Cloudflare Pages' }),
+      commandRow(`canvi site export ${id} --dir site`, 'Download this static site into a folder'),
+      commandRow('npx wrangler pages deploy site --project-name PROJECT', 'Deploy the exported folder with your Cloudflare account'),
+      $('h4', { textContent: 'Netlify or another host' }),
+      $('p', { className: 'dim', textContent: 'Unzip the download and drop the folder on Netlify Drop, or serve it with any static web server. Version history and agent chat remain in Canvi.' }),
+      $('div', { className: 'row' }, $('span', { className: 'grow' }), $('button', { textContent: 'Done', onclick: () => dlg.close() })))
+    dlg.addEventListener('close', () => dlg.remove())
+    document.body.append(dlg)
+    dlg.showModal()
+  }
+
   // ---- sharing: the owner sets tailnet-wide access and per-person roles
   function share() {
     const dlg = $('dialog', { className: 'dialog' })
@@ -584,4 +701,5 @@ async function viewer(id) {
 
   await load()
   await loadThreads()
+  canEdit() && await loadChat()
 }

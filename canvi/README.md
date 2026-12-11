@@ -46,6 +46,10 @@ shows. The gallery asks for fifty.
     web/        the gallery and viewer (shell.js), the page runtime (rt.js), the
                 look shared with the editors and any page that wants it (kit.css),
                 and the library a page draws itself with when saved (shot.js)
+    chat.go     owner-private machine sessions, node discovery and T3 delivery
+    site.go     read-only static document/sheet sites and ordinary page bundles
+    export.go   safe bundle extraction and non-forced GitHub Pages publishing
+    backup.go   fleet backup command, with its script embedded in the binary
     types/      built-in types: design, slides, doc, sheet, whiteboard
     skills/     how an agent uses it, and how one sets it up (`canvi skill`,
                 `canvi skill deploy`)
@@ -66,7 +70,10 @@ fetches the build for the machine, installs the skills and the canvas rule in
 every agent harness it finds, and runs `canvi` and `canvi node` as user
 services. What it does by hand is below.
 
-Data lives in `~/.local/share/canvi`. Back it up by copying the folder.
+Data lives in `~/.local/share/canvi`. On a configured fleet, `canvi backup`
+replicates timestamped archives to every machine (keeps ten per machine), with
+restore to `~/.local/share/canvi-restores/…` only. Machines and how to reach
+them come from `~/.config/canvi/fleet`, the same file as `../deploy.sh`.
 
 On every machine where agents run:
 
@@ -96,6 +103,11 @@ in the instructions file the harness reads at the start of each session
 
 ## How it works with T3 Code
 
+- A person also opens **Chat** beside comments, chooses an online machine and
+  writes a prompt. That machine's node starts a dedicated T3 thread with
+  `t3 thread start`, or resumes it with `t3 thread send`. An agent answers with
+  `canvi chat reply ARTIFACT SESSION "response"`; the reply appears in the rail.
+  Chats are not visible to other artifact editors.
 - An agent in a T3 thread runs `canvi publish`. The command reads
   `T3CODE_THREAD_ID` and records (machine, thread, who published) on the
   artifact.
@@ -157,6 +169,18 @@ the agent reads comments with `canvi comment ls`.
 - **A comment thread is a record.** It only grows, has one fixed shape, and
   every message carries the login of whoever sent it. Nobody rewrites or
   removes what someone else said.
+- **External video is an explicit act.** A document stores a click-to-load
+  placeholder, and only YouTube's privacy-enhanced host or Vimeo's player may
+  be framed. Uploaded media stays inside the artifact's opaque origin.
+- **Machine chat has a narrow route.** Editors see only their own chats and
+  online nodes. A chat's owner and machine cannot change after creation,
+  messages only grow, state changes come from the named machine's node, and an
+  agent answer is accepted only when `T3CODE_THREAD_ID` matches the chat.
+- **Static exports never inherit authority.** Exported documents and sheets
+  are read-only and have no API or account. A document export allows only its
+  own script to awaken a video embed. GitHub publishing uses a local `gh`
+  login and refuses force-push by construction; backups never restore over
+  live data.
 - **Comments reach an agent only when an editor sends them**, and a thread
   waiting for delivery cannot be changed by anyone below editor. The agent
   receives the thread quoted, marked as what people typed, and only in a
@@ -219,7 +243,7 @@ Not tested: browsers other than Chromium, a real `tailscale serve` in front
 
     go build -o canvi . && node test/e2e.mjs      # needs Node 22+ and chromium
 
-There are no unit tests. Every one of the 54 tests starts the real server, drives it with
+There are no unit tests. Every one of the 60 tests starts the real server, drives it with
 the real command line as an agent would, and opens real pages in headless
 Chromium as a person would. Only the `t3` command is replaced by a stub.
 

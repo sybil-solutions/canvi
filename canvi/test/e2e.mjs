@@ -54,6 +54,7 @@ const http = (method, path, { headers = {}, body, base = url } = {}) => fetch(ba
 
 let passed = 0, failed = 0
 async function test(name, fn) {
+  if (process.env.CANVI_TEST_FILTER && !process.env.CANVI_TEST_FILTER.split(',').some(part => name.includes(part))) return
   try {
     await fn()
     passed++
@@ -1285,6 +1286,175 @@ await test('two fingers move and scale a canvas and a whiteboard, and drag nothi
   await spread(plain)
   await plain.waitFor(`visualViewport.scale > 2`)
   await plain.close()
+})
+
+// ---------------------------------------------------------------- new editor, transport and machine features
+
+await test('media document: uploaded video and a privacy-preserving YouTube embed survive editing and a static export', async () => {
+  const id = idOf(canvi(['new', 'doc', '--title', 'Demo media']))
+  const p = await browser.open(`${url}/a/${id}`)
+  await p.waitForFrame(`document.getElementById('doc').isContentEditable && !document.getElementById('bar').hidden`)
+  await p.frame(`(() => { const f = document.getElementById('file'), dt = new DataTransfer(); dt.items.add(new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], 'walkthrough.mp4', { type: 'video/mp4' })); f.files = dt.files; f.dispatchEvent(new Event('change')) })()`)
+  await p.waitForFrame(`document.querySelector('#doc video')?.getAttribute('src') === 'media/walkthrough.mp4'`)
+  await until('the uploaded video', async () => /<video\b[^>]*src="media\/walkthrough\.mp4"[^>]*>/.test(canvi(['get', id, 'project/doc.html'])))
+  assert.match(canvi(['get', id, 'project/doc.html']), /<video\b[^>]*\bcontrols(?:=""|)/)
+  assert.match(canvi(['get', id, 'project/doc.html']), /<video\b[^>]*\bpreload="metadata"[^>]*\bplaysinline(?:=""|)/)
+  await p.frame(`document.querySelector('[data-cmd=embed]').click()`)
+  await p.waitForFrame(`document.getElementById('embed-dialog').open`)
+  await p.frame(`document.getElementById('embed-url').value = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'`)
+  await p.frame(`document.getElementById('embed-add').click(); [document.getElementById('embed-url').value, document.getElementById('embed-error').hidden, document.getElementById('embed-error').textContent]`)
+  assert.equal(await p.frame(`document.getElementById('embed-error').hidden ? '' : document.getElementById('embed-error').textContent`), '')
+  await p.waitForFrame(`document.getElementById('doc').innerHTML.includes('data-embed="youtube"') && !document.getElementById('doc').querySelector('iframe')`)
+  // Layout controls act on the selected media, not on the text selection.
+  await p.frame(`document.querySelector('#doc video').click(); document.querySelector('[data-media=small]').click()`)
+  await p.waitForFrame(`document.querySelector('figure.media').classList.contains('size-small')`)
+  await p.frame(`document.querySelector('.embed-button').click()`) // Play is the only act that contacts YouTube.
+  await p.waitForFrame(`document.querySelector('iframe')?.src.startsWith('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ')`)
+  await p.frame(`document.getElementById('doc').dispatchEvent(new Event('input'))`)
+  await until('the privacy placeholder saved', async () => /<button\b[^>]*class="embed-button"[^>]*>/.test(canvi(['get', id, 'project/doc.html'])))
+    && !/<iframe/.test(canvi(['get', id, 'project/doc.html']))
+  assert.doesNotMatch(canvi(['get', id, 'project/doc.html']), /media-selected/)
+  const dir = join(tmp, 'media-site')
+  canvi(['site', 'export', id, '--dir', dir])
+  const html = readFileSync(join(dir, 'index.html'), 'utf8')
+  assert.match(html, /media\/walkthrough\.mp4/) // the document resolves its media under project/
+  assert.ok(existsSync(join(dir, 'project/media/walkthrough.mp4')) && existsSync(join(dir, 'embed.js')))
+  assert.match(html, /data-embed="youtube"/)
+  assert.match(html, /script-src 'self'/) // inline event handlers cannot run on the exported host
+  assert.doesNotMatch(html, /script-src[^";]*unsafe-inline/)
+  await p.close()
+})
+
+await test('sheet tools: formats, ranges, formulas, columns and offline rendering', async () => {
+  const id = idOf(canvi(['new', 'sheet', '--title', 'Formatted budget']))
+  canvi(['doc', 'set', id, 'meta/sheet', '{"cols":["Item","Cost","Qty","Total"]}'])
+  canvi(['doc', 'load', id, 'rows', file('format-rows.json', JSON.stringify({ r1: { pos: 1, a: 'Flight', b: 10, c: 3, d: '=B1*C1' }, r2: { pos: 2, a: 'Hotel', c: 1 } }))])
+  const p = await browser.open(`${url}/a/${id}`)
+  await p.waitForFrame(`document.querySelector('#sheet tbody tr').cells[4]?.textContent === '30'`)
+  await p.frame(`(() => { const td = document.querySelector('#sheet tbody td'); td.focus(); document.querySelector('[data-style=b]').click() })()`)
+  await until('the style document', async () => /"_fmt"/.test(canvi(['doc', 'get', id, 'rows/r1'])))
+  await p.waitForFrame(`getComputedStyle(document.querySelector('#sheet tbody td')).fontWeight === '650'`)
+  await p.frame(`(() => { const cell = document.querySelector('#sheet tbody tr').cells[2]; cell.focus(); const s = document.getElementById('numfmt'); s.value = 'currency'; s.dispatchEvent(new Event('change')); cell.blur() })()`)
+  await p.waitForFrame(`document.querySelector('#sheet tbody tr').cells[2].textContent === '$10.00'`)
+  // Multi-row selection and fill down translates B1 to B2, not an absolute $B$1.
+  await p.frame(`(() => { const d = document.querySelector('#sheet tbody td'); d.focus(); d.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); const last = document.querySelectorAll('#sheet tbody tr')[1].querySelectorAll('td')[3]; last.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, shiftKey: true })); document.getElementById('fill').click() })()`)
+  await until('the relative formula, styles and fill', async () => { const row = JSON.parse(canvi(['doc', 'get', id, 'rows/r2'])); return row.data.d === '=B2*C2' && row.data._fmt?.a?.b === true })
+  await p.frame(`document.querySelector('#sheet tbody td').focus(); const field = document.getElementById('fx'); field.focus(); field.value = '=SUM(B1:B2)'`)
+  await p.key('Enter')
+  await until('the formula bar', async () => /"a":"=SUM\(B1:B2\)"/.test(canvi(['doc', 'get', id, 'rows/r1'])))
+  await p.frame(`document.querySelector('#sheet tbody td').focus(); document.getElementById('col').dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }))`)
+  await until('the inserted column', async () => /Column B/.test(canvi(['doc', 'get', id, 'meta/sheet'])))
+  canvi(['doc', 'rm', id, 'rows/r2'])
+  await p.frame(`document.querySelectorAll('#sheet tbody td')[1].focus()`)
+  await p.waitForFrame(`document.getElementById('cellref').textContent === 'B1'`)
+  await p.frame(`document.querySelector('#coldel').click()`)
+  await until('the deleted column', async () => !/Column B/.test(canvi(['doc', 'get', id, 'meta/sheet'])))
+  await p.frame(`(() => { const dt = new DataTransfer(); dt.items.add(new File(['Name,Price\\nTicket,12.5\\n'], 'new.csv', { type: 'text/csv' })); const f = document.getElementById('import'); f.files = dt.files; f.dispatchEvent(new Event('change')) })()`)
+  await until('the CSV import', async () => /Ticket/.test(canvi(['doc', 'ls', id, 'rows'])))
+  const dir = join(tmp, 'sheet-site')
+  canvi(['site', 'export', id, '--dir', dir])
+  assert.deepEqual(readdirSync(dir).sort(), ['app.js', 'data.js', 'hanken.woff2', 'index.html', 'site.css'])
+  const staticHost = createServer((req, res) => { try { res.end(readFileSync(join(dir, decodeURIComponent(req.url)))) } catch { res.statusCode = 404; res.end() } })
+  await new Promise(ok => staticHost.listen(0, '127.0.0.1', ok)); const base = `http://127.0.0.1:${staticHost.address().port}`
+  const offline = await browser.open(base + '/index.html')
+  await offline.waitFor(`document.getElementById('sheet').textContent.includes('Ticket') && document.getElementById('sheet').textContent.includes('12.5') && !document.body.textContent.includes('Open this sheet in Canvi')`)
+  assert.deepEqual(offline.logs.filter(l => /EXCEPTION/.test(l)), [])
+  await offline.close(); staticHost.close(); await p.close()
+})
+
+await test('machine chat: discovery, a dedicated thread, replies and owner-only access', async () => {
+  // The already-running node gets a T3 stand-in that also knows how to start a thread.
+  const stub = join(tmp, 't3stub')
+  writeFileSync(stub, `#!/bin/sh\necho "$@" >> ${tmp}/chat-t3.log\nif [ "$1 $2" = "thread start" ]; then cat > ${tmp}/chat.prompt\necho 'T3 started a thread'\necho '{"threadId":"chat-thread-1"}'\nelse cat >> ${tmp}/chat.followup\nfi\n`)
+  chmodSync(stub, 0o755)
+  const id = idOf(canvi(['publish', file('chat.html', '<title>Machine chat</title><p>Chat here</p>')]))
+  await until('the online node', async () => (await (await http('GET', '/api/machines')).json()).some(m => m.host === hostname()))
+  const p = await browser.open(`${url}/a/${id}`)
+  await p.waitFor(`[...document.querySelectorAll('.tools button')].some(b => b.textContent.trim().startsWith('Chat'))`)
+  await p.eval(`[...document.querySelectorAll('.tools button')].find(b => b.textContent.trim().startsWith('Chat')).click()`)
+  await p.waitFor(`[...document.querySelectorAll('.machine-select option')].some(o => o.value === '${hostname()}') && !document.querySelector('.agent-composer').disabled`)
+  await p.eval(`document.querySelector('.agent-composer').value = 'Summarise this page'; [...document.querySelectorAll('.rail button')].find(b => b.textContent === 'Start chat').click()`)
+  await until('the started chat', async () => existsSync(join(tmp, 'chat.prompt')) && /Summarise this page/.test(readFileSync(join(tmp, 'chat.prompt'), 'utf8')))
+  assert.match(readFileSync(join(tmp, 'chat-t3.log'), 'utf8'), /thread start --json --title Canvi/)
+  assert.match(readFileSync(join(tmp, 'chat.prompt'), 'utf8'), /direct message from your user owner@test/)
+  let found
+  await until('the thread route', async () => (found = JSON.parse(canvi(['doc', 'ls', id, '_chats']))[0]) && found.data.thread === 'chat-thread-1' && found.data.agent === 'delivered')
+  await p.waitFor(`document.querySelector('.chat-history')?.textContent.includes('Summarise this page')`)
+  canvi(['chat', 'reply', id, found.id, 'It is a direct chat with your machine.'], { thread: 'chat-thread-1' })
+  await p.waitFor(`document.querySelector('.chat-msg.agent')?.textContent.includes('direct chat with your machine')`)
+  canvi(['chat', 'reply', id, found.id, 'Not from the owning thread'], { thread: 'thread-n', fails: true })
+  canvi(['share', id, '--grant', 'guest@test=edit'])
+  assert.equal(canvi(['chat', 'ls', id], { user: 'guest@test' }), '')
+  assert.equal((await http('GET', `/api/a/${id}/d/_chats/${found.id}`, { headers: { 'X-Dev-User': 'guest@test' } })).status, 404)
+  assert.equal((await http('GET', `/api/a/${id}/chat/${found.id}`, { headers: { 'X-Dev-User': 'guest@test' } })).status, 404)
+  assert.equal((await http('GET', `/api/a/${id}/chat/..%2F..%2Fmeta.json`)).status, 404)
+  const current = (await (await http('GET', `/api/a/${id}/d/_chats/${found.id}`)).json()).data
+  const retry = await http('PUT', `/api/a/${id}/d/_chats/${found.id}`, { headers: { 'Content-Type': 'application/json', ...(current.agent === 'failed' ? {} : {}) }, body: JSON.stringify({ ...current, agent: 'requested', msgs: [...current.msgs, { by: 'owner@test', text: 'Now thank you', time: new Date().toISOString() }] }) })
+  assert.equal(retry.status, 200) // a new prompt goes to the same dedicated session, not a fresh one
+  await until('the queued prompt', async () => /Now thank you/.test(canvi(['doc', 'get', id, '_chats/' + found.id])) && /chat-thread-1 -/.test(readFileSync(join(tmp, 'chat-t3.log'), 'utf8')))
+  await p.close()
+})
+
+await test('static site publishing: safe bundles, offline pages, and GitHub Pages on its own branch', async () => {
+  const plain = idOf(canvi(['publish', file('static/index.html', '<title>Portable</title><h1>Works anywhere</h1>'), '--file', 'assets/note.txt=' + file('portable-note.txt', 'portable')]))
+  const dir = join(tmp, 'portable-site')
+  canvi(['site', 'export', plain, '--dir', dir])
+  assert.equal(readFileSync(join(dir, 'assets/note.txt'), 'utf8'), 'portable')
+  assert.match(readFileSync(join(dir, 'index.html'), 'utf8'), /Works anywhere/)
+  const p = await browser.open(`${url}/a/${plain}`)
+  await p.waitFor(`!!document.querySelector('.transport summary')`)
+  await p.eval(`document.querySelector('.transport summary').click(); [...document.querySelectorAll('.transport button')].find(b => b.textContent === 'Static site publishing').click()`)
+  await p.waitFor(`document.querySelector('dialog[open] .download-site')?.getAttribute('href') === '/api/a/${plain}/site.zip?v=1'`)
+  assert.equal((await http('GET', `/api/a/${plain}/site.zip`)).headers.get('content-type'), 'application/zip')
+  await p.close()
+  // gh is a local stand-in for only the API calls. Git uses a real local bare
+  // remote, so the branch, exported files and non-forced push really happen.
+  const home = join(tmp, 'git-user'), gh = join(tmp, 'ghbin'), remote = join(tmp, 'github/owner/repo.git')
+  mkdirSync(join(home), { recursive: true }); mkdirSync(gh, { recursive: true }); mkdirSync(join(tmp, 'github/owner'), { recursive: true })
+  assert.equal(spawnSync('git', ['init', '--bare', '-q', remote]).status, 0)
+  file('gh-log', '')
+  writeFileSync(join(gh, 'gh'), `#!/bin/sh\necho "$@" >> ${tmp}/gh-log\nif [ "$1" = repo ] && [ "$2" = view ]; then echo owner/repo; exit 0; fi\nif [ "$1" = repo ] && [ "$2" = edit ]; then exit 0; fi\nif [ "$1" = api ] && [ "$2" = user ] && [ "$4" = .login ]; then echo owner; exit 0; fi\nif [ "$1" = api ] && [ "$2" = user ]; then echo '1+owner@users.noreply.github.com'; exit 0; fi\ncase "$*" in *\" -X POST\"*|*\" -X PATCH\"*) ;; *) ;; esac\nif [ "$1" = api ] && [ "$2" = repos/owner/repo/pages ]; then touch ${tmp}/pages-enabled; echo '{"html_url":"https://owner.github.io/repo/"}'; exit 0; fi\nexit 0\n`, { mode: 0o755 })
+  const r = spawnSync(bin, ['site', 'github', plain, '--repo', 'owner/repo'], { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${gh}:${process.env.PATH}`, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${join(tmp, 'github')}/.insteadOf`, GIT_CONFIG_VALUE_0: 'https://github.com/', CANVI_URL: url } })
+  assert.equal(r.status, 0, r.stderr + r.stdout)
+  assert.match(r.stdout, /https:\/\/owner.github.io\/repo/)
+  assert.equal(spawnSync('git', ['--git-dir', remote, 'show', 'gh-pages:index.html'], { encoding: 'utf8' }).stdout, '<title>Portable</title><h1>Works anywhere</h1>')
+  assert.ok(existsSync(join(tmp, 'pages-enabled')))
+  assert.doesNotMatch(readFileSync(join(tmp, 'gh-log'), 'utf8'), /--force/)
+  const other = idOf(canvi(['publish', file('partial.html', '<title>Partial</title>')]))
+  assert.equal((await http('GET', `/api/a/${other}/site.zip`)).status, 200)
+  const unsupported = idOf(canvi(['new', 'whiteboard', '--title', 'Not static']))
+  assert.equal((await http('GET', `/api/a/${unsupported}/site.zip`)).status, 400)
+})
+
+await test('tailnet backup: verified copies, retention and restore beside live data', async () => {
+  const home = join(tmp, 'backup-home'), data = join(home, '.local/share/canvi'), fleet = file('fleet-test.conf', `server=omarchy\nmachines="omarchy local"\nomarchy() { bash -c "$1"; }\nlocal() { bash -c "$1"; }\n`)
+  mkdirSync(join(data, 'a/demo'), { recursive: true })
+  writeFileSync(join(data, 'events.jsonl'), '{"seq":1}\n')
+  writeFileSync(join(data, 'a/demo/meta.json'), '{"id":"demo","title":"Preserved"}\n')
+  writeFileSync(join(data, 'key'), 'signing-key') // a test value, never a real host key
+  writeFileSync(join(data, 'hello.txt'), 'before backup')
+  mkdirSync(join(home, '.config/canvi'), { recursive: true })
+  const env = { ...process.env, HOME: home, CANVI_FLEET: fleet, PATH: `${join(tmp, 'git-user-empty')}:${process.env.PATH}` }
+  const run = (...args) => { const r = spawnSync(bin, ['backup', ...args], { encoding: 'utf8', env }); assert.equal(r.status, 0, r.stderr + r.stdout); return r.stdout + r.stderr }
+  assert.match(run('copy', 'omarchy'), /== omarchy · canvi-/) // explicit copy works as well as the default
+  assert.match(run(), /== local/)
+  const backup = readdirSync(join(data, 'backups')).find(name => /^canvi-.*\.tar\.gz$/.test(name))
+  assert.ok(backup)
+  assert.equal(readdirSync(join(data, 'backups')).filter(n => n === backup).length, 1)
+  for (let i = 0; i < 12; i++) writeFileSync(join(data, 'backups', `canvi-20000101-0000${String(i).padStart(2, '0')}.tar.gz`), 'old test archive')
+  run('copy', 'omarchy')
+  assert.ok(readdirSync(join(data, 'backups')).filter(name => /^canvi-.*\.tar\.gz$/.test(name)).length <= 10)
+  assert.match(run('list', 'omarchy'), new RegExp(backup))
+  writeFileSync(join(data, 'hello.txt'), 'after backup')
+  assert.match(run('restore', 'omarchy', backup), /live canvas was not changed/)
+  assert.equal(readFileSync(join(data, 'hello.txt'), 'utf8'), 'after backup')
+  assert.equal(readFileSync(join(home, `.local/share/canvi-restores/${backup.replace(/\.tar\.gz$/, '')}/hello.txt`), 'utf8'), 'before backup')
+  assert.equal(readFileSync(join(home, `.local/share/canvi-restores/${backup.replace(/\.tar\.gz$/, '')}/a/demo/meta.json`), 'utf8'), '{"id":"demo","title":"Preserved"}\n')
+  const p = await browser.open(url + '/')
+  await p.waitFor(`!!document.querySelector('.backup-link')`)
+  await p.eval(`document.querySelector('.backup-link').click()`)
+  await p.waitFor(`document.querySelector('dialog[open]')?.textContent.includes('canvi backup')`)
+  await p.close()
 })
 
 if (failed && cp) console.log('editor status: ' + (await status().catch(() => '?')) + '\nconsole:\n' + cp.logs.join('\n'))

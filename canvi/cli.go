@@ -36,9 +36,14 @@ const usage = `canvi: publish pages to the tailnet canvas, and work with them
   share <id> [--access private|tailnet] [--grant login=role]... [--revoke login]...
   doc ls|get|set|update|rm <id> <path> [json] [--if N]
   doc load <id> <collection> <file.json>            write many: {"docId": {...}, ...}
+  site export <id> --dir DIR                        download a static site ready for any static host
+  site github <id> --repo OWNER/REPO [--branch gh-pages] [--cname DOMAIN]
+  backup [copy|list] [MACHINE...]                   copy the canvas backup to your tailnet machines
+  backup restore MACHINE BACKUP                     restore beside the live data, never over it
+  chat ls|reply <id> <session> [text]               read a machine chat, or answer it from its agent
   comment ls|add|reply|resolve|send <id> [thread] [text] [--on "quoted text"]
   events [--a ID] [--since N]                       stream the event log as JSON lines
-  node                                              deliver "send to agent" to T3 threads here
+  node [--project DIR]                            deliver comments and machine-chat prompts here
   skill [deploy]                                    print how an agent should use canvi, or set it up
   doctor                                            check this machine's wiring
   serve [--data DIR] [--addr 127.0.0.1:7070] [--url URL] [--dev-user NAME]
@@ -299,6 +304,17 @@ func main() {
 		}
 	case "doc":
 		newClient().doc(arg(0), arg(1), arg(2), pos, fl)
+	case "site":
+		newClient().site(arg(1), pos, fl)
+	case "backup":
+		(&client{}).backup(pos) // fleet backups address machines, not the artifact API
+	case "chat":
+		op := arg(0)
+		sid, rest := "", pos[2:]
+		if op == "reply" {
+			sid, rest = arg(2), pos[3:]
+		}
+		newClient().chat(arg(1), sid, append([]string{op}, rest...), fl)
 	case "comment":
 		newClient().comment(arg(0), arg(1), pos[2:], fl)
 	case "events":
@@ -309,7 +325,7 @@ func main() {
 		}
 		must(0, c.stream("/api/events?since="+since+"&a="+first(fl, "a"), func(raw []byte, _ Event) { fmt.Println(string(raw)) }))
 	case "node":
-		newClient().node()
+		newClient().node(first(fl, "project"))
 	case "doctor":
 		newClient().doctor()
 	default:
@@ -660,8 +676,14 @@ func t3bin() string {
 // node runs on each machine that hosts agent sessions. When an editor sends a
 // comment thread to the agent, the node on the machine that last published
 // the artifact hands it to that T3 thread as its next turn.
-func (c *client) node() {
+func (c *client) node(project string) {
 	host := c.actor["host"]
+	if project == "" {
+		project = os.Getenv("CANVI_PROJECT")
+	}
+	if project == "" {
+		project = must(os.Getwd())
+	}
 	cur := home(".local", "state", "canvi", "cursor")
 	since := -1
 	if b, err := os.ReadFile(cur); err == nil {
@@ -671,21 +693,26 @@ func (c *client) node() {
 	var me struct{ Login string }
 	must(0, c.do("GET", "/api/me", nil, &me))
 	fmt.Fprintf(os.Stderr, "canvi node: %s watching %s as %s\n", host, c.url, me.Login)
+	go c.heartbeat(host)
 	for {
 		err := c.stream("/api/events?since="+strconv.Itoa(since), func(_ []byte, e Event) {
 			since = e.Seq
 			os.WriteFile(cur, []byte(strconv.Itoa(since)), 0o600)
 			d, _ := e.Data.(map[string]any)
 			p, _ := d["path"].(string)
-			if e.Type != "doc" || !strings.HasPrefix(p, "_comments/") {
+			if e.Type != "doc" || (!strings.HasPrefix(p, "_comments/") && !strings.HasPrefix(p, "_chats/")) {
 				return
 			}
 			var a view
 			var doc Doc
-			var t thread
 			if c.do("GET", "/api/a/"+e.A, nil, &a) != nil || c.do("GET", "/api/a/"+e.A+"/d/"+p, nil, &doc) != nil {
 				return
 			}
+			if strings.HasPrefix(p, "_chats/") {
+				c.deliverChat(host, project, e.A, p, &doc, &a, me.Login)
+				return
+			}
+			var t thread
 			json.Unmarshal(doc.Data, &t)
 			// Only threads this machine's own person published from are delivered
 			// to, so nobody else can aim a comment at a session here.

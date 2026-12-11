@@ -15,12 +15,23 @@ person writes in the browser, in a rich-text editor; you publish the same file.
 
 - Use only content elements: `h1` (the title, first), `h2`, `h3`, `p`, `ul`,
   `ol`, `li`, `blockquote`, `pre`, `code`, `table`, `hr`, `b`, `i`, `u`, `s`,
-  `a`, `img`.
+  `a`, `img`. Media additionally uses `figure`, `figcaption`, `video`, and
+  the class/data attributes described below.
 - A task is a list item with `data-todo`; `data-todo="done"` once it is ticked.
   A person ticks it by its box.
 - Code in a `pre` is plain text, its lines ending in newlines.
-- No `<style>`, no classes, no inline styles, no scripts. The page styles it.
-- Images go under `project/img/` and are referenced as `img/name.png`.
+- No `<style>`, inline styles or scripts. Classes are only `media`,
+  `media-embed`, `size-small`, `size-medium`, `align-left`, `align-right`.
+- Images go under `project/img/` and are referenced as `img/name.png`; videos
+  go under `project/media/` as `media/name.mp4`. Put either in
+  `<figure class="media size-medium"><img src="img/a.png"><figcaption>Caption</figcaption></figure>`,
+  replacing `img` with `<video src="media/a.mp4" controls preload="metadata" playsinline>`.
+  `size-small` is 45%, omitted/`size-medium` is 75%, and no size is full width.
+- YouTube and Vimeo embeds are click-to-load, never remote content on page load:
+  `<figure class="media-embed size-medium" data-embed="youtube" data-id="VIDEO_ID"><button class="embed-button" type="button"><b>▶</b><small>Play on YouTube<br>Loads from YouTube only when you choose.</small></button><figcaption></figcaption></figure>`.
+  For Vimeo use `data-embed="vimeo"` and its numeric video id. Do not write
+  third-party iframe URLs yourself.
+- Each file is at most 16 MB: re-encode larger videos before publishing.
 - While the `h1` and the artifact's title are the same, a person changing the
   `h1` renames the artifact. Give both the same text.
 

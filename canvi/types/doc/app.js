@@ -10,7 +10,19 @@
   const status = s => (el('status').textContent = s)
   const esc = s => String(s).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';')
   // What is saved is what the browser holds, less what it only needs while someone types.
-  const read = () => doc.innerHTML.replace(/<(\/?)strike>/g, '<$1s>').replace(/\u200b/g, '').replace(/&nbsp;(?=<(b|i|code)>)|(?<=<\/(b|i|code)>)&nbsp;(?=[^\s&<])/g, ' ')
+  let selectedMedia
+  const read = () => {
+    const copy = doc.cloneNode(true)
+    copy.querySelectorAll('figure[data-embed]').forEach(figure => {
+      const button = document.createElement('button'), service = figure.dataset.embed === 'vimeo' ? 'Vimeo' : 'YouTube'
+      button.type = 'button'; button.className = 'embed-button'
+      button.innerHTML = `<b>▶</b><small>Play on ${service}<br>Loads from ${service} only when you choose.</small>`
+      figure.replaceChildren(button)
+    })
+    copy.querySelectorAll('iframe').forEach(frame => frame.remove())
+    copy.querySelectorAll('.media-selected').forEach(el => el.classList.remove('media-selected'))
+    return copy.innerHTML.replace(/<(\/?)strike>/g, '<$1s>').replace(/\u200b/g, '').replace(/&nbsp;(?=<(b|i|code)>)|(?<=<\/(b|i|code)>)&nbsp;(?=[^\s&<])/g, ' ')
+  }
   const heading = () => (doc.querySelector('h1')?.textContent || '').trim().slice(0, 120)
   const canEdit = (await user.me()).canEdit
   let version, clean = '', title = '', follows = false, timer, chain = Promise.resolve()
@@ -130,7 +142,7 @@
   const acts = {
     p: () => setBlock('p'), h1: () => setBlock('h1'), h2: () => setBlock('h2'), h3: () => setBlock('h3'), blockquote: () => setBlock('blockquote'), pre: () => setBlock('pre'),
     ul: bullets(false), todo: bullets(true), ol: () => list(true), link, code, table,
-    hr: () => exec('insertHTML', '<hr><p><br></p>'), image: () => el('file').click(),
+    hr: () => exec('insertHTML', '<hr><p><br></p>'), image: () => el('file').click(), embed: () => openEmbed(),
   }
   const run = name => (doc.focus(), acts[name] ? acts[name]() : exec(name))
 
@@ -158,21 +170,22 @@
     ul: 'M6.5 4h7M6.5 8h7M6.5 12h7M3 4h.01M3 8h.01M3 12h.01', ol: 'M7 4h6.5M7 8h6.5M7 12h6.5M2.5 3.5l1-.5v3M2.3 10.2c.6-.8 2.2-.5 1.6.7L2.3 13h2',
     todo: 'M2.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9 4.5h4.5M9 11.5h4.5M3.6 11.5l.8.8 1.2-1.5', blockquote: 'M3 3.5v9M6.5 5h7M6.5 8h7M6.5 11h4.5',
     pre: 'M5.5 5l-3 3 3 3M10.5 5l3 3-3 3', code: 'M5 4.5L2 8l3 3.5M11 4.5L14 8l-3 3.5M9 3.5l-2 9', link: 'M6.7 9.3a2.7 2.7 0 0 0 3.8 0l2.2-2.2a2.7 2.7 0 1 0-3.8-3.8l-.7.7M9.3 6.7a2.7 2.7 0 0 0-3.8 0L3.3 8.9a2.7 2.7 0 1 0 3.8 3.8l.7-.7',
-    image: 'M2.5 3.5h11v9h-11zM2.5 10.5l3-3 2.5 2.5 2-2 3.5 3.5M10.5 6h.01', table: 'M2.5 3.5h11v9h-11zM2.5 6.5h11M2.5 9.5h11M6.2 3.5v9M9.8 3.5v9', hr: 'M2.5 8h11M5 4.5h6M5 11.5h6',
+    image: 'M2.5 3.5h11v9h-11zM2.5 10.5l3-3 2.5 2.5 2-2 3.5 3.5M10.5 6h.01', embed: 'M6 3.5l7 4.5-7 4.5z', table: 'M2.5 3.5h11v9h-11zM2.5 6.5h11M2.5 9.5h11M6.2 3.5v9M9.8 3.5v9', hr: 'M2.5 8h11M5 4.5h6M5 11.5h6',
   }
   const BLOCKS = [['p', 'Text'], ['h1', 'Title', '#'], ['h2', 'Heading', '##'], ['h3', 'Subheading', '###'], ['ul', 'Bulleted list', '-'], ['ol', 'Numbered list', '1.'], ['todo', 'Checklist', '[]'],
-    ['blockquote', 'Quote', '>'], ['pre', 'Code', '```'], ['table', 'Table'], ['image', 'Picture'], ['hr', 'Divider', '---']]
+    ['blockquote', 'Quote', '>'], ['pre', 'Code', '```'], ['table', 'Table'], ['image', 'Picture / video'], ['embed', 'YouTube / Vimeo'], ['hr', 'Divider', '---']]
   const btn = (name, tip, html) => `<button data-cmd="${name}" title="${tip}">${html || ico(ICON[name])}</button>`
   el('status').insertAdjacentHTML('beforebegin', btn('undo', 'Undo (Ctrl+Z)') + btn('redo', 'Redo (Ctrl+Shift+Z)') + '<i></i>' +
     `<select id="block" title="Paragraph style">${['p', 'h1', 'h2', 'h3', 'blockquote', 'pre'].map(t => `<option value="${t}">${BLOCKS.find(b => b[0] === t)[1]}`).join('')}</select>` +
     btn('bold', 'Bold (Ctrl+B)', '<b>B</b>') + btn('italic', 'Italic (Ctrl+I)', '<i>I</i>') + btn('underline', 'Underline (Ctrl+U)', '<u>U</u>') + btn('strikeThrough', 'Strikethrough (Ctrl+Shift+X)', '<s>S</s>') + btn('code', 'Inline code (Ctrl+E)') + btn('link', 'Link (Ctrl+K)') + '<i></i>' +
-    btn('ul', 'Bulleted list') + btn('ol', 'Numbered list') + btn('todo', 'Checklist') + '<i></i>' + btn('image', 'Picture') + btn('table', 'Table') + btn('hr', 'Divider') +
+    btn('ul', 'Bulleted list') + btn('ol', 'Numbered list') + btn('todo', 'Checklist') + '<i></i>' + btn('image', 'Picture or video') + btn('embed', 'Embed YouTube or Vimeo') + btn('table', 'Table') + btn('hr', 'Divider') +
+    `<span id="media-tools" hidden><i></i>${[['small', '45%'], ['medium', '75%'], ['wide', 'Full width'], ['left', 'Left'], ['right', 'Right'], ['delete', 'Remove']].map(([k, t]) => `<button data-media="${k}">${t}</button>`).join('')}</span>` +
     `<span id="cells" hidden><i></i>${[['row+', '+ Row'], ['col+', '+ Column'], ['row-', '− Row'], ['col-', '− Column']].map(([k, t]) => `<button data-cell="${k}">${t}</button>`).join('')}</span>`)
   el('bar').hidden = false
   el('bar').addEventListener('mousedown', e => e.target.closest('button') && e.preventDefault()) // a press on the bar leaves the selection where it is
   el('bar').addEventListener('click', e => {
     const b = e.target.closest('button')
-    if (b) b.dataset.cell ? reshape(b.dataset.cell) : run(b.dataset.cmd)
+    if (b) b.dataset.cell ? reshape(b.dataset.cell) : b.dataset.media ? restyleMedia(b.dataset.media) : run(b.dataset.cmd)
   })
   el('block').onchange = e => run(e.target.value)
   // The bar shows what the caret is in.
@@ -303,23 +316,84 @@
     else if (a && (e.ctrlKey || e.metaKey) && /^(https?|mailto):/.test(a.href)) parent.postMessage({ canvi: 'open', url: a.href }, '*') // a link is followed with Ctrl held; a plain click edits it
   })
 
-  // ---- pictures: chosen, pasted or dropped, each becomes a file of the artifact
-  async function picture(f) {
-    const base = 'img/' + (f.name || 'picture.png').replace(/[^A-Za-z0-9.-]+/g, '-'), bytes = new Uint8Array(await f.arrayBuffer())
+  // ---- pictures and video: each upload becomes a file of the artifact
+  const selectMedia = figure => {
+    selectedMedia?.classList.remove('media-selected')
+    selectedMedia = figure
+    selectedMedia?.classList.add('media-selected')
+    el('media-tools').hidden = !figure
+  }
+  const restyleMedia = how => {
+    const figure = selectedMedia
+    if (!figure) return
+    if (how === 'delete') { figure.remove(); selectMedia(null); changed(); return }
+    figure.classList.remove('size-small', 'size-medium', 'align-left', 'align-right')
+    if (['small', 'medium', 'left', 'right'].includes(how)) figure.classList.add((how === 'left' || how === 'right' ? 'align-' : 'size-') + how)
+    changed()
+  }
+  doc.addEventListener('click', e => selectMedia(e.target.closest('figure')))
+  const loadEmbed = figure => {
+    const id = figure?.dataset.id || '', kind = figure?.dataset.embed
+    if (!/^[A-Za-z0-9_-]{6,20}$|^[0-9]{6,12}$/.test(id)) return
+    const frame = document.createElement('iframe')
+    frame.src = kind === 'vimeo' ? 'https://player.vimeo.com/video/' + id : 'https://www.youtube-nocookie.com/embed/' + id + '?autoplay=1'
+    frame.title = kind === 'vimeo' ? 'Vimeo video' : 'YouTube video'
+    frame.allow = 'accelerometer; autoplay; encrypted-media; picture-in-picture'
+    frame.allowFullscreen = true
+    figure.replaceChildren(frame)
+    selectMedia(figure)
+  }
+  doc.addEventListener('click', e => { const button = e.target.closest('.embed-button'); if (button) loadEmbed(button.closest('[data-embed]')) })
+  let embedRange
+  function openEmbed() {
+    const selection = getSelection()
+    embedRange = selection.rangeCount && doc.contains(selection.anchorNode) ? selection.getRangeAt(0).cloneRange() : null
+    el('embed-error').hidden = true
+    el('embed-url').value = ''
+    el('embed-dialog').showModal()
+    el('embed-url').focus()
+  }
+  el('embed-cancel').onclick = () => el('embed-dialog').close()
+  const addEmbed = () => {
+    let url
+    try { url = new URL(el('embed-url').value.trim()) } catch { el('embed-error').textContent = 'Enter a YouTube or Vimeo URL.'; el('embed-error').hidden = false; return }
+    let kind, id
+    if (url.protocol === 'https:' && /(^|\.)youtu\.be$/.test(url.hostname)) { kind = 'youtube'; id = url.pathname.split('/')[1] }
+    else if (url.protocol === 'https:' && /(^|\.)(www\.)?youtube\.com$/.test(url.hostname)) { kind = 'youtube'; id = url.searchParams.get('v') || url.pathname.match(/\/(?:embed|shorts|live)\/([^/]+)/)?.[1] }
+    else if (url.protocol === 'https:' && /(^|\.)vimeo\.com$/.test(url.hostname)) { kind = 'vimeo'; id = url.pathname.match(/(?:video\/)?(\d{6,12})(?:\/|$)/)?.[1] }
+    const valid = kind === 'vimeo' ? /^\d{6,12}$/.test(id || '') : /^[A-Za-z0-9_-]{6,20}$/.test(id || '')
+    if (!valid) { el('embed-error').textContent = 'That is not a supported YouTube or Vimeo link.'; el('embed-error').hidden = false; return }
+    el('embed-dialog').close()
+    if (embedRange?.commonAncestorContainer.isConnected) {
+      doc.focus(); sel().removeAllRanges(); sel().addRange(embedRange)
+    } else {
+      const p = make('p'); doc.append(p); into(p)
+    }
+    embedRange = null
+    const label = kind === 'vimeo' ? 'Vimeo' : 'YouTube'
+    exec('insertHTML', `<figure class="media-embed size-medium" data-embed="${kind}" data-id="${id}"><button class="embed-button" type="button"><b>▶</b><small>Play on ${label}<br>Loads from ${label} only when you choose.</small></button><figcaption></figcaption></figure><p><br></p>`)
+    changed()
+  }
+  el('embed-add').onclick = addEmbed
+  el('embed-url').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addEmbed() } }
+  async function mediaFile(f) {
+    const video = f.type.startsWith('video/'), dir = video ? 'media/' : 'img/'
+    const base = dir + (f.name || (video ? 'video.mp4' : 'picture.png')).replace(/[^A-Za-z0-9.-]+/g, '-'), bytes = new Uint8Array(await f.arrayBuffer())
     let bin = '', name = base
     for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768))
     await queue(async () => {
       const have = (await art.info()).files
-      for (let i = 2; have['project/' + name]; i++) name = base.replace(/(\.[^.]*)?$/, `-${i}$1`) // a second "image.png" does not replace the first
+      for (let i = 2; have['project/' + name]; i++) name = base.replace(/(\.[^.]*)?$/, `-${i}$1`)
       version = (await art.write({ ['project/' + name]: { base64: btoa(bin) } }, { base: version })).version
     })
     doc.focus()
-    exec('insertImage', name)
+    exec('insertHTML', video ? `<figure class="media size-medium"><video src="${name}" controls preload="metadata" playsinline></video><figcaption></figcaption></figure><p><br></p>` : `<figure class="media size-medium"><img src="${name}"><figcaption></figcaption></figure><p><br></p>`)
+    changed()
   }
-  const pictures = async files => { for (const f of files) if (f.type.startsWith('image/')) await picture(f) }
+  const pictures = async files => { for (const f of files) if (/^(image|video)\//.test(f.type)) await mediaFile(f) }
   el('file').onchange = e => pictures([...e.target.files]).then(() => (e.target.value = ''))
   doc.addEventListener('drop', e => {
-    if (![...e.dataTransfer.files].some(f => f.type.startsWith('image/'))) return
+    if (![...e.dataTransfer.files].some(f => /^(image|video)\//.test(f.type))) return
     e.preventDefault()
     const r = document.caretRangeFromPoint?.(e.clientX, e.clientY)
     if (r) sel().removeAllRanges(), sel().addRange(r)
