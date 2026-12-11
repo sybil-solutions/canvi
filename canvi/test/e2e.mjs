@@ -1383,6 +1383,11 @@ await test('machine chat: discovery, a dedicated thread, replies and owner-only 
   await p.waitFor(`document.querySelector('.chat-history')?.textContent.includes('Summarise this page')`)
   canvi(['chat', 'reply', id, found.id, 'It is a direct chat with your machine.'], { thread: 'chat-thread-1' })
   await p.waitFor(`document.querySelector('.chat-msg.agent')?.textContent.includes('direct chat with your machine')`)
+  const reopened = await browser.open(`${url}/a/${id}`)
+  await reopened.waitFor(`[...document.querySelectorAll('.tools button')].some(b => b.textContent.trim().startsWith('Chat'))`)
+  await reopened.eval(`[...document.querySelectorAll('.tools button')].find(b => b.textContent.trim().startsWith('Chat')).click()`)
+  await reopened.waitFor(`document.querySelector('.chat-msg.agent')?.textContent.includes('direct chat with your machine')`) // opening Chat chooses the latest session
+  await reopened.close()
   canvi(['chat', 'reply', id, found.id, 'Not from the owning thread'], { thread: 'thread-n', fails: true })
   canvi(['share', id, '--grant', 'guest@test=edit'])
   assert.equal(canvi(['chat', 'ls', id], { user: 'guest@test' }), '')
