@@ -701,5 +701,5 @@ async function viewer(id) {
 
   await load()
   await loadThreads()
-  canEdit() && await loadChat()
+  canEdit() && await loadChat(true)
 }
