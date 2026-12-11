@@ -239,12 +239,64 @@ func (c *client) heartbeat(host string) {
 	}
 }
 
-func t3Output(bin, project, title, prompt string, started bool) (string, error) {
+type t3Target struct {
+	Project  string
+	Provider string
+	Model    string
+}
+
+// chatTarget asks T3, not the model catalog on another machine, how this
+// artifact's publisher was configured. A human-made artifact may have no
+// publishing thread, so explicit node configuration remains the fallback.
+func (c *client) chatTarget(project string, artifact *view, host, login string) t3Target {
+	target := t3Target{Project: project, Provider: os.Getenv("CANVI_T3_PROVIDER"), Model: os.Getenv("CANVI_T3_MODEL")}
+	for i := len(artifact.Subs) - 1; i >= 0; i-- {
+		sub := artifact.Subs[i]
+		if sub.Host != host || sub.By != login || !nameRe.MatchString(sub.Thread) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		out, err := exec.CommandContext(ctx, t3bin(), "thread", "show", sub.Thread, "--messages", "0", "--json").Output()
+		cancel()
+		if err != nil {
+			break
+		}
+		var response struct {
+			Thread struct {
+				ProjectID string `json:"projectId"`
+				Provider  string `json:"providerInstanceId"`
+				Model     string `json:"model"`
+			} `json:"thread"`
+		}
+		if json.Unmarshal(out, &response) == nil && response.Thread.ProjectID != "" {
+			if target.Project == "" {
+				target.Project = response.Thread.ProjectID
+			}
+			if target.Provider == "" {
+				target.Provider = response.Thread.Provider
+			}
+			if target.Model == "" {
+				target.Model = response.Thread.Model
+			}
+		}
+		break
+	}
+	if target.Project == "" {
+		target.Project, _ = os.Getwd()
+	}
+	return target
+}
+
+func t3Output(bin, project, title, prompt string, started bool, target ...t3Target) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	args := []string{"thread", "send", project, "-"}
 	if started {
-		args = []string{"thread", "start", "--json", "--title", title, project, "-"}
+		args = []string{"thread", "start", "--json", "--title", title}
+		if len(target) > 0 && target[0].Provider != "" && target[0].Model != "" {
+			args = append(args, "--provider", target[0].Provider, "--model", target[0].Model)
+		}
+		args = append(args, project, "-")
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Stdin = strings.NewReader(prompt)
@@ -306,17 +358,18 @@ func (c *client) deliverChat(host, project, artifactID, path string, doc *Doc, a
 	}
 	fmt.Fprintf(&b, "\nThis is a chat with your user, not a page comment. Help with what they asked. When your response is ready, post it to this chat with:\n  canvi chat reply %s %s \"<your response>\"\n", artifactID, sid)
 	started := t.Thread == ""
+	target := c.chatTarget(project, artifact, host, login)
 	var err error
 	thread := t.Thread
 	if started {
-		thread, err = t3Output(t3bin(), project, "Canvi · "+artifact.Title, b.String(), true)
+		thread, err = t3Output(t3bin(), target.Project, "Canvi · "+artifact.Title, b.String(), true, target)
 	} else {
 		_, err = t3Output(t3bin(), thread, "", b.String(), false)
 	}
 	for try := 0; err != nil && try < 2; try++ {
 		time.Sleep(time.Duration(try+1) * time.Second)
 		if started {
-			thread, err = t3Output(t3bin(), project, "Canvi · "+artifact.Title, b.String(), true)
+			thread, err = t3Output(t3bin(), target.Project, "Canvi · "+artifact.Title, b.String(), true, target)
 		} else {
 			_, err = t3Output(t3bin(), thread, "", b.String(), false)
 		}

@@ -1365,7 +1365,7 @@ await test('sheet tools: formats, ranges, formulas, columns and offline renderin
 await test('machine chat: discovery, a dedicated thread, replies and owner-only access', async () => {
   // The already-running node gets a T3 stand-in that also knows how to start a thread.
   const stub = join(tmp, 't3stub')
-  writeFileSync(stub, `#!/bin/sh\necho "$@" >> ${tmp}/chat-t3.log\nif [ "$1 $2" = "thread start" ]; then cat > ${tmp}/chat.prompt\necho 'T3 started a thread'\necho '{"threadId":"chat-thread-1"}'\nelse cat >> ${tmp}/chat.followup\nfi\n`)
+  writeFileSync(stub, `#!/bin/sh\necho "$@" >> ${tmp}/chat-t3.log\nif [ "$1 $2" = "thread show" ]; then echo '{"thread":{"projectId":"project-configured","providerInstanceId":"pi","model":"test-model"}}'; exit 0; fi\nif [ "$1 $2" = "thread start" ]; then cat > ${tmp}/chat.prompt\necho 'T3 started a thread'\necho '{"threadId":"chat-thread-1"}'\nelse cat >> ${tmp}/chat.followup\nfi\n`)
   chmodSync(stub, 0o755)
   const id = idOf(canvi(['publish', file('chat.html', '<title>Machine chat</title><p>Chat here</p>')]))
   await until('the online node', async () => (await (await http('GET', '/api/machines')).json()).some(m => m.host === hostname()))
@@ -1376,6 +1376,7 @@ await test('machine chat: discovery, a dedicated thread, replies and owner-only 
   await p.eval(`document.querySelector('.agent-composer').value = 'Summarise this page'; [...document.querySelectorAll('.rail button')].find(b => b.textContent === 'Start chat').click()`)
   await until('the started chat', async () => existsSync(join(tmp, 'chat.prompt')) && /Summarise this page/.test(readFileSync(join(tmp, 'chat.prompt'), 'utf8')))
   assert.match(readFileSync(join(tmp, 'chat-t3.log'), 'utf8'), /thread start --json --title Canvi/)
+  assert.match(readFileSync(join(tmp, 'chat-t3.log'), 'utf8'), /--provider pi --model test-model project-configured/)
   assert.match(readFileSync(join(tmp, 'chat.prompt'), 'utf8'), /direct message from your user owner@test/)
   let found
   await until('the thread route', async () => (found = JSON.parse(canvi(['doc', 'ls', id, '_chats']))[0]) && found.data.thread === 'chat-thread-1' && found.data.agent === 'delivered')

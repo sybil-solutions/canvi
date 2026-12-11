@@ -127,6 +127,11 @@ canvi chat reply ID SESSION "What you did or the answer"
 are append-only and visible only to their owner and that person's chosen
 machine. If you get a conflict, read the session again before replying.
 
+A chat on an artifact with a publishing T3 thread inherits that thread's
+project, provider and model. A node can override them with `--project`,
+`CANVI_PROJECT`, `CANVI_T3_PROVIDER` and `CANVI_T3_MODEL` (provider and model
+must both be set). Do not guess or change these for the user.
+
 ## Static publishing and fleet backup
 
 To export a page, a document with its media, or a read-only sheet for any
