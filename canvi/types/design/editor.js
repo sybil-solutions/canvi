@@ -17,23 +17,44 @@
   document.head.append($('base', { href: 'project/' })) // artboard URLs resolve inside project/
 
   const view = document.getElementById('view'), world = document.getElementById('world')
-  const panel = document.getElementById('panel'), pickBox = document.getElementById('pick'), statusEl = document.getElementById('status')
+  const panel = document.getElementById('panel'), hoverBox = document.getElementById('hover'), pickBox = document.getElementById('pick'), boardBox = document.getElementById('board-box'), statusEl = document.getElementById('status')
   const me = await user.me(), canEdit = me.canEdit
   const norm = o => JSON.stringify(o, null, 1)
   const text = path => fetch(path, { cache: 'no-store' }).then(r => (r.ok ? r.text() : null))
   const status = s => (statusEl.textContent = s)
   const BASE = ':host{display:block;background:#fff;color:#111;font:16px/1.4 system-ui,sans-serif;text-align:left;overflow:hidden}'
   const PLAY = '<svg viewBox="0 0 16 16" width="1em" height="1em" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z" fill="currentColor"/></svg>'
+  const LINK = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6.5 9.5 9.5 6.5M5 7 3.8 8.2a2.5 2.5 0 0 0 3.5 3.5L8.5 10.5M11 9l1.2-1.2a2.5 2.5 0 0 0-3.5-3.5L7.5 5.5"/></svg>'
   const SMALL = 120, TINY = 48 // on-screen widths, in px: below SMALL a canvas opens on its first artboard; below TINY an artboard shows no name
   const BLANK = '<div style="padding: 32px; display: flex; flex-direction: column; gap: 12px">\n<h1 style="margin: 0; font-size: 32px">Heading</h1>\n<p style="margin: 0">A line of text.</p>\n</div>\n'
+  const PRESETS = [['Phone', 390, 844], ['Desktop', 1280, 800], ['Slide', 1280, 720], ['Letter', 816, 1056]]
+  const VIEW_STYLES = ['color', 'backgroundColor', 'fontFamily', 'fontSize', 'fontWeight', 'display', 'flexDirection', 'padding', 'gap', 'borderRadius']
 
-  let index, base, version
+  let index, base, version, tokens = '', tokensHash = null
   const boards = new Map() // file name -> { el, label, host, root, pre, post, hash, dirty, rev }
-  const removed = new Set()
-  let sel = null, selBoard = null, selNote = null, editing = null
-  let deck = false, zoom = 1, px = 60, py = 80, undo = [], timer
+  const removed = new Set(), locked = new Set()
+  let sel = null, selBoard = null, selNote = null, editing = null, hovered = null
+  let deck = false, zoom = 1, px = 60, py = 80, undo = [], redo = [], timer
 
   // ---- files <-> DOM
+
+  // An optional project/tokens.css goes into every artboard, ahead of its own
+  // styles, with :root read as :host. It is set as text, so nothing in it can
+  // end the <style> and become markup.
+  async function loadTokens(info) {
+    const hash = info.files['project/tokens.css']?.hash || null
+    if (hash === tokensHash) return false
+    tokensHash = hash
+    tokens = hash ? ((await text('tokens.css')) || '').replace(/(^|[\s,}]):root(?=[\s,{.:])/g, '$1:host') : ''
+    return true
+  }
+  function applyTokens(root) {
+    root.querySelector('style[data-tokens]')?.remove()
+    if (!tokens) return
+    const s = $('style', { textContent: tokens })
+    s.dataset.fixed = s.dataset.tokens = ''
+    root.firstElementChild.after(s)
+  }
 
   // mount renders one artboard's source into its own shadow root, so its
   // styles cannot touch other artboards or the editor. A claude.ai artboard
@@ -61,6 +82,8 @@
       fixed = h ? `<span data-fixed hidden>${h[1].replace(/(^|[\s,}])body(?=[\s,{.:])/g, '$1:host')}</span>` : ''
     }
     b.root.innerHTML = `<style data-fixed>${BASE}</style>${fixed}${body}`
+    removed.delete(name)
+    applyTokens(b.root)
     for (const l of b.root.querySelectorAll('link[href^="https://fonts.googleapis.com/"]')) // fonts only register at document level
       if (!document.head.querySelector(`link[href="${l.href}"]`)) document.head.append(l.cloneNode())
     return b
@@ -68,7 +91,7 @@
 
   function serialize(name) {
     const b = boards.get(name), t = document.createElement('template')
-    t.innerHTML = b.root.innerHTML
+    for (const n of b.root.childNodes) if (!n.dataset?.fixed) t.content.append(n.cloneNode(true))
     t.content.querySelectorAll('[data-fixed]').forEach(n => n.remove())
     t.content.querySelectorAll('[contenteditable]').forEach(n => n.removeAttribute('contenteditable'))
     return b.pre + t.innerHTML + b.post
@@ -87,7 +110,7 @@
     for (const [id, n] of Object.entries(index.notes)) {
       const el = $('div', { className: 'note ' + (n.kind === 'title1' ? 'title1' : 'sticky ' + (n.fill || 'yellow')), textContent: n.text })
       Object.assign(el.style, { left: n.x + 'px', top: n.y + 'px', width: n.kind === 'title1' ? '' : (n.w || 220) + 'px', transform: `scale(${n.s || 1})` })
-      el.onpointerdown = e => drag(e, n, () => select(null, null, id))
+      el.onpointerdown = e => drag(e, moveTo(n), () => select(null, null, id))
       el.ondblclick = () => canEdit && type(el, () => change(() => (n.text = el.innerText)))
       el.dataset.id = id
       world.append(el)
@@ -105,6 +128,7 @@
     index = { title: info.title, boards: {}, order: [], notes: {}, ...JSON.parse((await text('canvas.json')) || '{}') }
     index.order = [...new Set([...index.order, ...Object.keys(index.boards)])].filter(n => index.boards[n])
     base = norm(index)
+    await loadTokens(info)
     await Promise.all(index.order.map(async name => (mount(name, (await text(name)) || BLANK).hash = info.files['project/' + name]?.hash)))
     layout()
     open()
@@ -118,9 +142,27 @@
   let chain = Promise.resolve()
   const queue = fn => (chain = chain.then(fn).catch(e => status('Not saved: ' + e.message)))
 
+  // A step of undo or redo holds the index, and the one artboard a change
+  // touched as a file, so an artboard deleted or added comes and goes whole.
+  const snapshot = name => ({ index: norm(index), name, src: boards.has(name) ? serialize(name) : null })
+  function pushUndo(name) {
+    undo.push(snapshot(name))
+    redo = []
+  }
+  function restore(from, to) {
+    const u = from.pop()
+    if (!u) return
+    to.push(snapshot(u.name))
+    index = JSON.parse(u.index)
+    if (u.src) { removed.delete(u.name); mount(u.name, u.src) }
+    else if (u.name) removed.add(u.name)
+    select(null)
+    touch(u.name)
+  }
+
   function change(fn, name) {
     if (!canEdit) return
-    undo.push({ index: norm(index), name, html: name && boards.get(name).root.innerHTML })
+    pushUndo(name)
     fn()
     touch(name)
   }
@@ -137,7 +179,7 @@
   async function save() {
     const files = {}, revs = new Map()
     for (const [name, b] of boards) if (b.dirty) { files['project/' + name] = serialize(name); revs.set(name, b.rev) }
-    for (const name of removed) files['project/' + name] = null
+    for (const name of removed) if (!boards.has(name)) files['project/' + name] = null
     const idx = norm(index)
     if (idx !== base) files['project/canvas.json'] = idx
     if (!Object.keys(files).length) return status('Saved · v' + version)
@@ -178,6 +220,7 @@
     if (index.title === was.title) index.title = theirs.title
     index.order = [...new Set([...theirs.order, ...index.order, ...Object.keys(index.boards)])].filter(n => index.boards[n])
     base = norm({ ...index, ...theirs })
+    if (await loadTokens(info)) for (const b of boards.values()) applyTokens(b.root)
     for (const name of [...index.order]) {
       const b = boards.get(name), hash = info.files['project/' + name]?.hash
       if (!hash || (b && b.hash === hash)) continue
@@ -190,6 +233,7 @@
       Object.assign(mount(name, (await text(name)) || BLANK), { hash, dirty: false })
     }
     version = info.version
+    undo = []; redo = []
     select(null)
     layout()
   }
@@ -202,14 +246,41 @@
 
   // ---- selection and editing
 
+  // What the agent is told about the selection: where it is in the artboard's
+  // file (a selector counted as the file has it, without the editor's own
+  // elements), its markup, its box in artboard pixels, and how it looks.
+  function domPath(el) {
+    const parts = []
+    for (let n = el; n; n = n.parentElement) {
+      if (n.id) { parts.unshift('#' + CSS.escape(n.id)); break }
+      let k = 1
+      for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === n.tagName && !s.hasAttribute('data-fixed')) k++
+      parts.unshift(`${n.localName}:nth-of-type(${k})`)
+    }
+    return parts.join(' > ')
+  }
+  function viewData(name) {
+    const f = index.boards[name]
+    if (!sel?.isConnected) return { board: name, tag: null, text: '', box: f && { x: 0, y: 0, w: f.w, h: f.h } }
+    const cs = getComputedStyle(sel), r = sel.getBoundingClientRect(), o = boards.get(name).host.getBoundingClientRect()
+    return {
+      board: name, tag: sel.localName, text: (sel.innerText || '').slice(0, 200), path: domPath(sel),
+      html: sel.outerHTML.replace(/\s+contenteditable="[^"]*"/g, '').slice(0, 400),
+      box: { x: Math.round((r.left - o.left) / zoom), y: Math.round((r.top - o.top) / zoom), w: Math.round(r.width / zoom), h: Math.round(r.height / zoom) },
+      style: Object.fromEntries(VIEW_STYLES.map(k => [k, cs[k]])),
+    }
+  }
+
   function select(el, name, note) {
     if (editing) editing.blur()
     sel = el || null
     selBoard = name || null
     selNote = note || null
+    hovered = null
+    for (const [k, b] of boards) b.el.classList.toggle('active', selBoard === k)
     props()
     clearTimeout(select.t) // tell the agent what the person is pointing at
-    if (db && name) select.t = setTimeout(() => db.doc(`users/${me.id}/view`).set({ board: name, tag: sel?.tagName.toLowerCase() || null, text: (sel?.innerText || '').slice(0, 200) }).catch(() => {}), 500)
+    if (db && name) select.t = setTimeout(() => db.doc(`users/${me.id}/view`).set(viewData(name)).catch(() => {}), 500)
   }
 
   function type(el, done) {
@@ -224,7 +295,10 @@
   }
 
   function wire(name, b) {
-    b.label.onpointerdown = e => drag(e, index.boards[name], () => select(null, name))
+    b.label.onpointerdown = e => {
+      if (!e.button && !editing) select(null, name)
+      drag(e, moveTo(index.boards[name]))
+    }
     b.host.addEventListener('click', e => {
       e.preventDefault() // a link must never navigate the editor away
       const path = e.composedPath(), el = path[0].nodeType === 1 ? path[0] : path[1]
@@ -232,34 +306,43 @@
       if (!canEdit) return void playFrom(name) // a viewer clicks a wireframe to play it
       if (editing !== el) select(el === b.host ? null : el, name)
     })
+    b.host.addEventListener('pointermove', e => { const el = e.composedPath()[0]; hovered = el === b.host ? null : el })
+    b.host.addEventListener('pointerleave', () => (hovered = null))
     b.host.addEventListener('dblclick', e => {
       const el = e.composedPath()[0]
       if (!canEdit || el === b.host || el.nodeType !== 1 || el.tagName === 'IMG') return
-      undo.push({ index: norm(index), name, html: b.root.innerHTML })
+      pushUndo(name)
       type(el, () => touch(name))
     })
   }
 
-  function drag(e, pos, onClick) {
+  // drag follows a pointer that went down on something: `to` gets how far it
+  // has gone, in canvas pixels, and changes the index to match.
+  function drag(e, to, onClick) {
     if (e.button || editing) return
     e.stopPropagation()
-    const x0 = e.clientX, y0 = e.clientY, ox = pos.x, oy = pos.y
+    const x0 = e.clientX, y0 = e.clientY
     let moved = false
     const move = m => {
       if (!canEdit || (!moved && Math.hypot(m.clientX - x0, m.clientY - y0) < 4)) return
-      if (!moved) undo.push({ index: norm(index) })
+      if (!moved) pushUndo()
       moved = true
-      pos.x = Math.round(ox + (m.clientX - x0) / zoom)
-      pos.y = Math.round(oy + (m.clientY - y0) / zoom)
+      to((m.clientX - x0) / zoom, (m.clientY - y0) / zoom, m)
       layout()
     }
     const up = () => {
       removeEventListener('pointermove', move)
       removeEventListener('pointerup', up)
-      moved ? touch() : onClick()
+      removeEventListener('pointercancel', up)
+      moved ? touch() : onClick?.()
     }
     addEventListener('pointermove', move)
     addEventListener('pointerup', up)
+    addEventListener('pointercancel', up)
+  }
+  const moveTo = pos => {
+    const { x, y } = pos
+    return (dx, dy) => { pos.x = Math.round(x + dx); pos.y = Math.round(y + dy) }
   }
 
   const fresh = stem => {
@@ -274,10 +357,20 @@
       index.boards[name] = { x: right, y: 0, w: like.w, h: like.h }
       index.order.push(name)
       mount(name, BLANK)
-    }, undefined)
-    boards.get(name).dirty = true
+    }, name)
     select(null, name)
     focus(name)
+  }
+  function dupBoard() { // the copy comes next in order, and at the end of its row on the canvas
+    const name = selBoard, f = index.boards[name], stem = name.replace(/(\.dc)?\.html$/, ''), copy = fresh(stem + '-copy')
+    const x = Math.max(...Object.values(index.boards).filter(o => o.y < f.y + f.h && o.y + o.h > f.y).map(o => o.x + o.w + 80))
+    change(() => {
+      index.boards[copy] = { ...f, x, title: (f.title || stem) + ' copy' }
+      deck ? index.order.push(copy) : index.order.splice(index.order.indexOf(name) + 1, 0, copy)
+      mount(copy, serialize(name))
+    }, copy)
+    select(null, copy)
+    reveal(copy)
   }
   function addNote() {
     const id = 'n' + Date.now().toString(36)
@@ -311,35 +404,58 @@
   // ---- the properties panel
 
   const field = (label, value, set, type = 'text') => $('label', { className: 'field' }, $('span', { textContent: label }), $('input', { type, value: value ?? '', onchange: e => set(e.target.value) }))
-  const button = (label, onclick) => $('button', { textContent: label, onclick })
-  const STYLES = [['Color', 'color'], ['Background', 'background'], ['Font size', 'fontSize'], ['Weight', 'fontWeight'], ['Padding', 'padding'], ['Gap', 'gap'], ['Radius', 'borderRadius'], ['Width', 'width'], ['Height', 'height']]
+  const button = (label, onclick, on) => $('button', { textContent: label, onclick, className: on ? 'on' : '' })
+  const chips = (label, kids) => $('div', { className: 'field' }, $('span', { textContent: label }), $('div', { className: 'row chips' }, kids))
+  // A swatch shows the computed colour, rgb(r, g, b) or rgb(r g b / a); transparent, or a colour space it cannot show, is black.
+  const hex = c => {
+    const m = c.match(/^rgba?\(([\d.]+)[, ]+([\d.]+)[, ]+([\d.]+)(?:[, /]+([\d.]+))?/)
+    return '#' + (m && m[4] !== '0' ? m.slice(1, 4) : [0, 0, 0]).map(n => Math.round(n).toString(16).padStart(2, '0')).join('')
+  }
+  const STYLES = [['Font size', 'fontSize'], ['Weight', 'fontWeight'], ['Padding', 'padding'], ['Margin', 'margin'], ['Gap', 'gap'], ['Radius', 'borderRadius'], ['Width', 'width'], ['Height', 'height']]
 
   function props() {
     const kids = []
     const f = selBoard && index.boards[selBoard], n = selNote && index.notes[selNote]
     if (!canEdit) kids.push($('p', { textContent: 'You can view this canvas. Click a link in an artboard to follow it.' }))
     else if (sel) {
-      const edit = fn => change(fn, selBoard)
-      kids.push($('h4', { textContent: `<${sel.tagName.toLowerCase()}> in ${f?.title || selBoard}` }),
-        $('div', { className: 'row' }, button('Edit text', () => sel.tagName !== 'IMG' && (undo.push({ index: norm(index), name: selBoard, html: boards.get(selBoard).root.innerHTML }), type(sel, () => touch(selBoard)))),
-          button('Parent', () => sel.parentElement && select(sel.parentElement, selBoard))),
+      const edit = fn => change(fn, selBoard), put = (prop, v) => edit(() => (sel.style[prop] = v))
+      const up = []
+      for (let e = sel; e; e = e.parentElement) up.unshift(e)
+      const cs = getComputedStyle(sel), flex = /flex/.test(cs.display), dir = flex ? cs.flexDirection.replace('-reverse', '') : cs.display
+      const color = (label, prop, now) => $('label', { className: 'field' }, $('span', { textContent: label }), $('div', { className: 'color-in' },
+        $('input', { value: sel.style[prop], onchange: e => put(prop, e.target.value) }),
+        $('input', { type: 'color', value: hex(now), ariaLabel: label + ' swatch', onchange: e => put(prop, e.target.value) })))
+      const align = (label, prop, last) => chips(label, [['Start', 'flex-start'], ['Center', 'center'], ['End', 'flex-end'], last].map(([l, v]) => button(l, () => put(prop, v), cs[prop] === v)))
+      kids.push(
+        $('div', { className: 'crumbs' }, button(f?.title || selBoard, () => select(null, selBoard)),
+          up.flatMap(e => [$('span', { textContent: '›' }), button(e.localName, () => select(e, selBoard), e === sel)])),
+        $('div', { className: 'row' }, button('Edit text', () => sel.tagName !== 'IMG' && (pushUndo(selBoard), type(sel, () => touch(selBoard))))),
+        sel.children.length > 0 && $('div', { className: 'row chips' }, [...sel.children].slice(0, 12).map(c => // a child shows on the canvas while its chip is pointed at
+          Object.assign(button(c.localName, () => select(c, selBoard)), { title: (c.innerText || '').trim().slice(0, 40), onpointerenter: () => (hovered = c), onpointerleave: () => (hovered = null) }))),
         sel.tagName === 'A' && $('label', { className: 'field' }, $('span', { textContent: 'Links to' }), $('select', { onchange: e => edit(() => sel.setAttribute('href', e.target.value)) },
           [sel.getAttribute('href') || '', ...index.order].map(o => $('option', { value: o, textContent: o || '(nothing)', selected: o === sel.getAttribute('href') })))),
         sel.tagName === 'IMG' && [field('Image', sel.getAttribute('src'), v => edit(() => sel.setAttribute('src', v))),
           $('input', { type: 'file', accept: 'image/*', onchange: e => e.target.files[0] && upload(e.target.files[0], src => edit(() => sel.setAttribute('src', src))) }),
           field('Description', sel.alt, v => edit(() => (sel.alt = v)))],
-        STYLES.map(([label, prop]) => field(label, sel.style[prop], v => edit(() => (sel.style[prop] = v)))),
+        color('Color', 'color', cs.color),
+        color('Background', 'background', cs.backgroundColor),
+        chips('Layout', [['Block', 'block', ''], ['Row', 'flex', 'row'], ['Col', 'flex', 'column']].map(([l, d, fd]) =>
+          button(l, () => edit(() => Object.assign(sel.style, { display: d, flexDirection: fd })), dir === (fd || d)))),
+        flex && [align('Justify', 'justifyContent', ['Between', 'space-between']), align('Align', 'alignItems', ['Stretch', 'stretch'])],
+        STYLES.map(([label, prop]) => field(label, sel.style[prop], v => put(prop, v))),
         $('label', { className: 'field tall' }, $('span', { textContent: 'Style' }), $('textarea', { value: sel.getAttribute('style') || '', rows: 4, onchange: e => edit(() => sel.setAttribute('style', e.target.value)) })),
         $('div', { className: 'row' }, button('Earlier', () => sel.previousElementSibling && edit(() => sel.previousElementSibling.before(sel))),
           button('Later', () => sel.nextElementSibling && edit(() => sel.nextElementSibling.after(sel))),
           button('Duplicate', () => edit(() => sel.after(sel.cloneNode(true)))),
           button('Delete', del)))
     } else if (f) {
-      kids.push($('h4', { textContent: 'Artboard ' + selBoard }),
+      const name = selBoard
+      kids.push($('h4', { textContent: (deck ? 'Slide ' : 'Artboard ') + name }),
         field('Title', f.title, v => change(() => (f.title = v))),
-        field('Width', f.w, v => change(() => (f.w = Math.max(40, +v || f.w))), 'number'),
-        field('Height', f.h, v => change(() => (f.h = Math.max(40, +v || f.h))), 'number'),
-        $('div', { className: 'row' }, button('Show', () => focus(selBoard)), button('Play', () => playFrom(selBoard)), button('Delete artboard', del)))
+        $('div', { className: 'dims' }, field('Width', f.w, v => resize(name, 'w', v), 'number'), field('Height', f.h, v => resize(name, 'h', v), 'number'),
+          $('button', { className: 'lock', title: 'Lock aspect ratio', innerHTML: LINK, onclick: toggleLock })),
+        !deck && $('div', { className: 'row presets' }, PRESETS.map(([label, w, h]) => Object.assign(button(label, () => change(() => Object.assign(f, { w, h })), f.w === w && f.h === h), { title: `${w} × ${h}` }))),
+        $('div', { className: 'row' }, button('Show', () => focus(name)), button('Play', () => playFrom(name)), button('Duplicate', dupBoard), button(deck ? 'Delete slide' : 'Delete artboard', del)))
     } else if (n) {
       kids.push($('h4', { textContent: 'Note' }),
         $('label', { className: 'field' }, $('span', { textContent: 'Kind' }), $('select', { onchange: e => change(() => (e.target.value ? (n.kind = 'title1') : delete n.kind)) },
@@ -358,17 +474,20 @@
       button('Link', () => insert('<a href="" style="color: inherit">Link</a>')),
       button('Image', () => insert('<img src="" alt="" style="max-width: 100%">'))))
     panel.replaceChildren(...kids.flat().filter(Boolean))
+    const on = locked.has(selBoard) // the lock here and the one on the canvas show the same
+    for (const b of document.querySelectorAll('.lock')) { b.classList.toggle('on', on); b.ariaPressed = on }
+    sizes()
   }
 
   function del() {
     if (sel) change(() => { const next = sel.parentElement; sel.remove(); sel = next }, selBoard)
-    else if (selBoard && confirm(`Delete the artboard ${selBoard}?`)) {
+    else if (selBoard && confirm(`Delete the ${deck ? 'slide' : 'artboard'} ${selBoard}?`)) {
       const name = selBoard
       change(() => {
         delete index.boards[name]
         index.order = index.order.filter(o => o !== name)
         removed.add(name)
-      })
+      }, name)
       select(null)
     } else if (selNote) { const id = selNote; change(() => delete index.notes[id]); select(null) }
   }
@@ -388,6 +507,13 @@
     layout()
   }
   const focus = name => fit([name])
+  function reveal(name) { // at the same zoom, pan only if the artboard is off screen: centred, or from its top left if larger
+    const f = index.boards[name], pad = 40, vw = view.clientWidth, vh = view.clientHeight
+    if (f.x * zoom + px >= pad && (f.x + f.w) * zoom + px <= vw - pad && f.y * zoom + py >= pad && (f.y + f.h) * zoom + py <= vh - pad) return
+    px = Math.max(pad, (vw - f.w * zoom) / 2) - f.x * zoom
+    py = Math.max(pad, (vh - f.h * zoom) / 2) - f.y * zoom
+    layout()
+  }
   // A canvas opens showing everything. When that would leave the artboards too
   // small to read (a long deck, a phone), it opens on the first one instead.
   // Until the person moves the view it follows the screen: a turned phone,
@@ -448,24 +574,80 @@
       if (e.key === 'Backspace') return back()
       return void step(/^(ArrowRight|ArrowDown|PageDown| )$/.test(e.key) ? 1 : /^(ArrowLeft|ArrowUp|PageUp)$/.test(e.key) ? -1 : 0)
     }
-    if (e.key === 'Escape') select(sel?.parentElement, sel?.parentElement && selBoard)
+    if (e.key === 'Escape') select(sel?.parentElement, sel ? selBoard : null)
     if ((e.key === 'Delete' || e.key === 'Backspace') && canEdit) del()
-    if (e.key === 'z' && (e.ctrlKey || e.metaKey) && undo.length) {
-      const u = undo.pop()
-      index = JSON.parse(u.index)
-      if (u.name && boards.has(u.name)) boards.get(u.name).root.innerHTML = u.html
-      select(null)
-      touch(u.name)
+    if (canEdit && (e.ctrlKey || e.metaKey) && /^[yz]$/i.test(e.key)) { // Ctrl+Z undoes; Ctrl+Shift+Z or Ctrl+Y redoes
+      e.preventDefault()
+      e.key.toLowerCase() === 'z' && !e.shiftKey ? restore(undo, redo) : restore(redo, undo)
     }
   })
-  // The outline follows the selection through pans, zooms and edits.
+
+  // ---- size: handles on the selected artboard's edges and corners, and its
+  // width and height under it to type in. A handle moves the edges it names;
+  // the others stay put. A locked ratio, or Shift on a corner, keeps the
+  // proportions.
+  const sizeW = document.getElementById('size-w'), sizeH = document.getElementById('size-h')
+  function resize(name, axis, v) {
+    const f = index.boards[name], raw = Number(v)
+    if (!f || !Number.isFinite(raw) || raw <= 0) return
+    let nw = f.w, nh = f.h
+    if (locked.has(name)) {
+      const k = Math.max(raw / f[axis], 40 / f.w, 40 / f.h)
+      nw = Math.round(f.w * k); nh = Math.round(f.h * k)
+    } else if (axis === 'w') nw = Math.max(40, Math.round(raw))
+    else nh = Math.max(40, Math.round(raw))
+    if (nw !== f.w || nh !== f.h) change(() => Object.assign(f, { w: nw, h: nh }))
+  }
+  function toggleLock() {
+    locked.has(selBoard) ? locked.delete(selBoard) : locked.add(selBoard)
+    props()
+  }
+  function sizes() {
+    const f = selBoard && index.boards[selBoard]
+    if (f) for (const [i, v] of [[sizeW, f.w], [sizeH, f.h]]) if (i !== document.activeElement) i.value = v
+  }
+  for (const [i, axis] of [[sizeW, 'w'], [sizeH, 'h']]) {
+    let name // the artboard typed for, even if a click elsewhere selects another before this one is done
+    i.onfocus = () => { name = selBoard; i.select() }
+    i.onkeydown = e => {
+      if (e.key === 'Escape') i.value = ''
+      if (e.key === 'Enter' || e.key === 'Escape') i.blur()
+    }
+    i.onblur = () => { resize(name, axis, i.value); sizes() }
+  }
+  Object.assign(boardBox.querySelector('.lock'), { innerHTML: LINK, onclick: toggleLock })
+  boardBox.onpointerdown = e => {
+    const edge = e.target.dataset.edge, name = selBoard, f = index.boards[name]
+    if (!edge || !f) return
+    const { x, y, w, h } = f
+    drag(e, (dx, dy, m) => {
+      let nw = edge.includes('e') ? w + dx : edge.includes('w') ? w - dx : w
+      let nh = edge.includes('s') ? h + dy : edge.includes('n') ? h - dy : h
+      if (locked.has(name) || (edge[1] && m.shiftKey)) { // the side dragged leads; on a corner, the one dragged further
+        const sx = nw / w, sy = nh / h
+        const s = edge[1] ? (Math.abs(sy - 1) > Math.abs(sx - 1) ? sy : sx) : /[ns]/.test(edge) ? sy : sx
+        const k = Math.max(s, 40 / w, 40 / h)
+        nw = w * k; nh = h * k
+      }
+      f.w = Math.max(40, Math.round(nw))
+      f.h = Math.max(40, Math.round(nh))
+      if (edge.includes('w')) f.x = x + w - f.w
+      if (edge.includes('n')) f.y = y + h - f.h
+      sizes()
+    })
+  }
+  // The hover ring, selection outline, and handles follow the canvas through pans, zooms and edits.
   ;(function outline() {
-    const b = selBoard && boards.get(selBoard), noteEl = selNote && world.querySelector(`[data-id="${selNote}"]`)
-    const target = sel?.isConnected ? sel : b?.host || noteEl
-    pickBox.hidden = !target
-    if (target) {
-      const r = target.getBoundingClientRect(), v = view.getBoundingClientRect()
-      Object.assign(pickBox.style, { left: r.left - v.left + 'px', top: r.top - v.top + 'px', width: r.width + 'px', height: r.height + 'px' })
+    const b = selBoard && boards.get(selBoard), noteEl = selNote && world.querySelector(`[data-id="${selNote}"]`), v = view.getBoundingClientRect()
+    for (const [box, el] of [
+      [hoverBox, canEdit && !editing && hovered?.isConnected && hovered !== sel && hovered],
+      [pickBox, sel?.isConnected ? sel : b?.host || noteEl],
+      [boardBox, canEdit && !editing && b?.host],
+    ]) {
+      box.hidden = !el
+      if (!el) continue
+      const r = el.getBoundingClientRect()
+      Object.assign(box.style, { left: r.left - v.left + 'px', top: r.top - v.top + 'px', width: r.width + 'px', height: r.height + 'px' })
     }
     requestAnimationFrame(outline)
   })()
@@ -495,7 +677,8 @@
     if (going === 'on' && cur && cur !== name) trail.push(cur)
     cur = name
     const host = $('div', { className: 'frame' }), root = host.attachShadow({ mode: 'open' })
-    root.innerHTML = boards.get(name).root.innerHTML + `<style data-fixed>:host(.hint) a[href]{outline:2px solid rgba(70,120,255,.85);outline-offset:2px;border-radius:2px}</style>`
+    root.append(...[...boards.get(name).root.childNodes].map(n => n.cloneNode(true)),
+      $('style', { textContent: ':host(.hint) a[href]{outline:2px solid rgba(70,120,255,.85);outline-offset:2px;border-radius:2px}' }))
     root.querySelectorAll('[contenteditable]').forEach(n => n.removeAttribute('contenteditable'))
     host.addEventListener('click', e => {
       e.preventDefault()

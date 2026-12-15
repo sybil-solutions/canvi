@@ -47,7 +47,9 @@ Rules that matter:
 - Styles a person should be able to change go **inline** on the element. The
   panel edits inline `style`. Use the `<style>` block only for basics:
   `:host` (the artboard's own background, colour, font) and link colours.
-- Each artboard's styles are scoped to that artboard.
+- Each artboard's styles are scoped to that artboard. What they all share,
+  such as colour and type tokens (`:root { --ink: #111 }`), can go in an
+  optional `project/tokens.css`, which every artboard takes in first.
 - Write copy as literal text so it can be retyped in place.
 - No scripts: they do not run. Artboards are static.
 - An `<a href="Other.html">` to another artboard file is followed in Play, so
@@ -72,7 +74,9 @@ kept. To remove an artboard, pass `--rm project/Name.html` and publish a
 pull again, redo your change on the new files, and publish again.
 
 "This one" in a request means what the person has selected:
-`canvi doc get ID users/<their login>/view` gives the artboard and the text.
+`canvi doc get ID users/<their login>/view` gives the artboard and, for an
+element, its tag, text, `path` (a selector within the artboard's file), `html`,
+`box` in artboard pixels and computed `style`.
 
 Artboards from a claude.ai Design canvas (`.dc.html` files with an `<x-dc>`
 template) also display and edit here, as long as they are static. To bring

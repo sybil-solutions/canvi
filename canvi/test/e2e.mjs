@@ -844,7 +844,198 @@ await test('an artboard plays on its own, and its links lead to the others', asy
 
 await test('what the person selected is readable by the agent', async () => {
   await cp.frame(`${shadow('Plans')}.querySelector('h1').click()`)
-  await until('the view document', async () => /"board":"Plans.html".*"text":"Pricing"/.test(canvi(['doc', 'get', canvas, 'users/owner@test/view'])))
+  let view
+  await until('the view document', async () => {
+    const raw = canvi(['doc', 'get', canvas, 'users/owner@test/view'])
+    const d = JSON.parse(raw).data
+    if (d?.board === 'Plans.html' && d?.text === 'Pricing' && d?.path) return (view = d)
+  })
+  assert.equal(view.tag, 'h1')
+  assert.equal(view.path, 'div:nth-of-type(1) > h1:nth-of-type(1)')
+  assert.match(view.html, /<h1[^>]*>Pricing<\/h1>/)
+  assert.ok(view.box && view.box.w > 0 && view.box.h > 0)
+  assert.ok(view.style?.color && view.style?.fontSize)
+})
+
+await test('artboard resize handles: each edge and corner, a locked ratio, typed sizes, undo and redo; a viewer sees none', async () => {
+  const id = idOf(canvi(['new', 'design', '--title', 'Resize']))
+  file('resize/project/canvas.json', JSON.stringify({ title: 'Resize', order: ['A.html'], notes: {}, boards: { 'A.html': { x: 100, y: 100, w: 400, h: 200, title: 'Card' } } }))
+  file('resize/project/A.html', '<div style="padding: 20px"><h1>Card</h1></div>\n')
+  canvi(['publish', join(tmp, 'resize'), '--id', id])
+  const p = await browser.open(`${url}/a/${id}`)
+  await p.waitForFrame(`document.querySelectorAll('.board').length === 1`)
+  const card = async () => {
+    await p.waitForFrame(`/^Saved/.test(document.getElementById('status').textContent)`)
+    const { x, y, w, h } = JSON.parse(canvi(['get', id, 'project/canvas.json'])).boards['A.html']
+    return { x, y, w, h }
+  }
+  // pull drags a handle by (dx, dy) canvas pixels, and returns the size shown while it is held
+  const pull = (edge, dx, dy, shiftKey = false) => p.frame(`(() => {
+    const h = document.querySelector('[data-edge=${edge}]'), r = h.getBoundingClientRect(), z = new DOMMatrix(document.getElementById('world').style.transform).a
+    const x = r.left + r.width / 2, y = r.top + r.height / 2, to = { bubbles: true, clientX: x + ${dx} * z, clientY: y + ${dy} * z, shiftKey: ${shiftKey} }
+    h.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: x, clientY: y }))
+    dispatchEvent(new PointerEvent('pointermove', to))
+    const shown = [...document.querySelectorAll('#board-box input')].map(i => i.value).join(' × ')
+    dispatchEvent(new PointerEvent('pointerup', to))
+    return shown
+  })()`)
+  const type = (label, value, key = 'Enter') => p.frame(`(() => { const i = document.querySelector('#board-box [aria-label=${label}]'); i.focus(); i.value = '${value}'; i.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}' })) })()`)
+  const key = (k, shiftKey = false) => p.frame(`dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', ctrlKey: true, shiftKey: ${shiftKey} }))`)
+
+  // An element selected inside the artboard leaves the artboard's handles on.
+  await p.frame(`document.querySelector('.surface').shadowRoot.querySelector('h1').click()`)
+  await p.waitForFrame(`!document.getElementById('board-box').hidden && document.querySelectorAll('#board-box [data-edge]').length === 8`)
+  // Dragging an artboard by its name selects it.
+  await p.frame(`(() => {
+    const r = document.querySelector('.label').getBoundingClientRect()
+    document.querySelector('.label').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: r.left + 4, clientY: r.top + 4 }))
+    dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: r.left + 14, clientY: r.top + 4 }))
+    dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: r.left + 14, clientY: r.top + 4 }))
+  })()`)
+  await p.waitForFrame(`document.querySelector('.board').classList.contains('active') && document.querySelector('#panel h4').textContent === 'Artboard A.html'`)
+  const a = await card()
+
+  // A side handle moves that side alone; the opposite sides stay put.
+  assert.equal(await pull('e', 60, 0), `${a.w + 60} × ${a.h}`)
+  await pull('w', -40, 0)
+  await pull('n', 0, -50)
+  const b = await card()
+  assert.deepEqual(b, { x: a.x - 40, y: a.y - 50, w: a.w + 100, h: a.h + 50 })
+  // Shift on a corner keeps the proportions, led by the side dragged further; nothing goes below 40.
+  await pull('nw', 0, -100, true)
+  const c = await card()
+  assert.deepEqual([c.x + c.w, c.y + c.h, c.h, c.w], [b.x + b.w, b.y + b.h, b.h + 100, Math.round(c.h * b.w / b.h)])
+  await pull('se', -9999, -9999)
+  assert.deepEqual(await card(), { ...c, w: 40, h: 40 })
+
+  // The size under the artboard is typed in; Escape leaves it as it was.
+  await type('Width', 600)
+  await type('Height', 300)
+  assert.deepEqual(await card(), { ...c, w: 600, h: 300 })
+  await type('Width', 999, 'Escape')
+  assert.equal(await p.frame(`document.getElementById('size-w').value`), '600')
+
+  // The lock is one, in the panel and on the canvas, and holds the ratio for typing and dragging alike.
+  await p.frame(`document.querySelector('#panel .lock').click()`)
+  assert.equal(await p.frame(`document.querySelector('#board-box .lock').ariaPressed`), 'true')
+  await p.frame(`(() => { const i = [...document.querySelectorAll('#panel .field')].find(f => f.firstChild.textContent === 'Width').querySelector('input'); i.value = '300'; i.dispatchEvent(new Event('change')) })()`)
+  assert.deepEqual(await card(), { ...c, w: 300, h: 150 })
+  await pull('e', 100, 0)
+  assert.deepEqual(await card(), { ...c, w: 400, h: 200 })
+  await type('Height', 250)
+  assert.deepEqual(await card(), { ...c, w: 500, h: 250 })
+  // Locked shrink keeps the ratio at the 40 px floor, and non-finite input is ignored.
+  await type('Width', 40)
+  assert.deepEqual(await card(), { ...c, w: 80, h: 40 })
+  await type('Width', '1e309')
+  assert.equal(await p.frame(`document.getElementById('size-w').value`), '80')
+
+  // Undo and redo step through resizes, and Duplicate → Undo → Duplicate before autosave keeps the copy file.
+  await key('z')
+  assert.deepEqual(await card(), { ...c, w: 500, h: 250 })
+  await key('z')
+  assert.deepEqual(await card(), { ...c, w: 400, h: 200 })
+  await key('z', true)
+  assert.deepEqual(await card(), { ...c, w: 500, h: 250 })
+  const dup = () => p.frame(`document.querySelector('.label').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); dispatchEvent(new PointerEvent('pointerup')); [...document.querySelectorAll('#panel button')].find(b => b.textContent === 'Duplicate').click()`)
+  await dup()
+  await p.waitForFrame(`document.querySelectorAll('.board').length === 2`)
+  await key('z')
+  await p.waitForFrame(`document.querySelectorAll('.board').length === 1`)
+  await dup()
+  await p.waitForFrame(`document.querySelectorAll('.board').length === 2`)
+  await card()
+  assert.match(canvi(['get', id, 'project/A-copy.html']), /<h1>Card<\/h1>/)
+  await key('z')
+  await p.waitForFrame(`document.querySelectorAll('.board').length === 1`)
+  await key('y')
+  await p.waitForFrame(`document.querySelectorAll('.board').length === 2`)
+  await card()
+  assert.match(canvi(['get', id, 'project/A-copy.html']), /<h1>Card<\/h1>/)
+  assert.deepEqual(p.logs.filter(l => /EXCEPTION/.test(l)), [])
+  await p.close()
+
+  canvi(['share', id, '--grant', 'guest@test=view'])
+  const g = await browser.open(`${url}/a/${id}`, { 'X-Dev-User': 'guest@test' })
+  await g.waitForFrame(`/^View only/.test(document.getElementById('status').textContent)`)
+  await g.frame(`document.querySelector('.label').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); dispatchEvent(new PointerEvent('pointerup'))`)
+  assert.equal(await g.frame(`document.getElementById('board-box').hidden`), true)
+  await g.close()
+})
+
+await test('design ergonomics: hover outline, breadcrumbs, child chips, color swatches, and flex layout', async () => {
+  const id = idOf(canvi(['new', 'design', '--title', 'Ergonomics']))
+  file('ergo/project/canvas.json', JSON.stringify({ title: 'Ergonomics', order: ['A.html'], notes: {}, boards: { 'A.html': { x: 0, y: 0, w: 400, h: 300, title: 'Card' } } }))
+  file('ergo/project/A.html', '<div style="padding: 20px"><h1 style="margin: 0; color: rgb(20, 22, 26)">Hello</h1><p style="margin: 0">World</p></div>\n')
+  canvi(['publish', join(tmp, 'ergo'), '--id', id])
+  const p = await browser.open(`${url}/a/${id}`)
+  await p.waitForFrame(`document.querySelectorAll('.board').length === 1`)
+
+  // Hovering an element highlights it without selecting it; leaving clears the ring.
+  await p.frame(`document.querySelector('.surface').shadowRoot.querySelector('h1').dispatchEvent(new PointerEvent('pointermove', { bubbles: true, composed: true }))`)
+  await p.waitForFrame(`!document.getElementById('hover').hidden`)
+  await p.frame(`document.querySelector('.surface').dispatchEvent(new PointerEvent('pointerleave'))`)
+  await p.waitForFrame(`document.getElementById('hover').hidden`)
+
+  // Breadcrumbs step up to parent/artboard, and child chips step back down.
+  await p.frame(`document.querySelector('.surface').shadowRoot.querySelector('h1').click()`)
+  assert.deepEqual(await p.frame(`[...document.querySelectorAll('#panel .crumbs button')].map(b => b.textContent)`), ['Card', 'div', 'h1'])
+  await p.frame(`[...document.querySelectorAll('#panel .crumbs button')].find(b => b.textContent === 'div').click()`)
+  assert.deepEqual(await p.frame(`[...document.querySelectorAll('#panel .chips button')].slice(0, 2).map(b => b.textContent)`), ['h1', 'p'])
+
+  // Layout toggles set flex direction and alignment, and color swatches write inline colours.
+  await p.frame(`[...document.querySelectorAll('#panel .chips button')].find(b => b.textContent === 'Row').click()`)
+  await p.frame(`[...document.querySelectorAll('#panel .chips button')].find(b => b.textContent === 'Between').click()`)
+  await p.frame(`[...document.querySelectorAll('#panel .chips button')].find(b => b.textContent === 'h1').click()`)
+  await p.frame(`(() => { const c = document.querySelector('#panel input[type=color][aria-label="Color swatch"]'); c.value = '#1240e0'; c.dispatchEvent(new Event('change')) })()`)
+  await sleep(900)
+  await p.waitForFrame(`/^Saved/.test(document.getElementById('status').textContent)`)
+  const src = canvi(['get', id, 'project/A.html'])
+  assert.match(src, /display:\s*flex/)
+  assert.match(src, /justify-content:\s*space-between/)
+  assert.match(src, /color:\s*rgb\(18,\s*64,\s*224\)/)
+  assert.deepEqual(p.logs.filter(l => /EXCEPTION/.test(l)), [])
+  await p.close()
+})
+
+await test('shared project/tokens.css applies across artboards, updates live, stays out of saved HTML, and resists injection', async () => {
+  const id = idOf(canvi(['new', 'design', '--title', 'Tokens']))
+  file('tok/project/canvas.json', JSON.stringify({
+    title: 'Tokens', order: ['A.html', 'B.html'], notes: {},
+    boards: { 'A.html': { x: 0, y: 0, w: 300, h: 200, title: 'One' }, 'B.html': { x: 380, y: 0, w: 300, h: 200, title: 'Two' } },
+  }))
+  file('tok/project/tokens.css', `:root { --brand: rgb(18, 64, 224); }\n/* </style><img id="x" src="x"> */`)
+  file('tok/project/A.html', '<div style="padding: 16px"><h1 style="color: var(--brand)">One</h1></div>\n')
+  file('tok/project/B.html', '<div style="padding: 16px"><h1 style="color: var(--brand)">Two</h1></div>\n')
+  canvi(['publish', join(tmp, 'tok'), '--id', id])
+  const p = await browser.open(`${url}/a/${id}`)
+  await p.waitForFrame(`document.querySelectorAll('.board').length === 2`)
+  const colors = () => p.frame(`[...document.querySelectorAll('.surface')].map(s => getComputedStyle(s.shadowRoot.querySelector('h1')).color)`)
+  assert.deepEqual(await colors(), ['rgb(18, 64, 224)', 'rgb(18, 64, 224)'])
+  assert.equal(await p.frame(`[...document.querySelectorAll('.surface')].some(s => s.shadowRoot.querySelector('#x'))`), false) // </style> cannot inject markup
+
+  // Play mode inherits shared tokens too.
+  await p.frame(`document.getElementById('play').click()`)
+  assert.equal(await p.frame(`getComputedStyle(document.querySelector('#stage .frame').shadowRoot.querySelector('h1')).color`), 'rgb(18, 64, 224)')
+  await p.frame(`dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`)
+
+  // Updating project/tokens.css from the CLI updates every open artboard live.
+  file('tok/project/tokens.css', `:root { --brand: rgb(220, 20, 60); }\n/* </style><img id="x" src="x"> */`)
+  canvi(['publish', join(tmp, 'tok'), '--id', id])
+  await p.until('tokens live update', async () => (await colors()).every(c => c === 'rgb(220, 20, 60)'))
+
+  // Saving a hand edit to an artboard never serializes tokens.css (or its </style> breakout) into the artboard HTML.
+  await p.frame(`(() => { const h = document.querySelector('.surface').shadowRoot.querySelector('h1'); h.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true })); h.innerText = 'Updated'; h.dispatchEvent(new FocusEvent('blur')) })()`)
+  await p.waitForFrame(`/^Saved/.test(document.getElementById('status').textContent)`)
+  const savedA = canvi(['get', id, 'project/A.html'])
+  assert.match(savedA, />Updated<\/h1>/)
+  assert.doesNotMatch(savedA, /rgb\(220|data-tokens|data-fixed|<style|<img/)
+
+  // Taking tokens.css away takes it out of every artboard.
+  rmSync(join(tmp, 'tok/project/tokens.css'))
+  canvi(['publish', join(tmp, 'tok'), '--id', id, '--rm', 'project/tokens.css'])
+  await p.until('tokens gone', async () => (await colors()).every(c => c === 'rgb(17, 17, 17)'))
+  await p.close()
 })
 
 // ---------------------------------------------------------------- the other types
