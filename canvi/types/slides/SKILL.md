@@ -41,7 +41,9 @@ Rules that matter:
 - Nothing under 24 px. Body text 28 to 36 px, titles 56 px and up.
 - Styles a person should be able to change go inline on the element. Use the
   `<style>` block only for `:host` (the slide's background, colour and font).
-  Give every slide the same `:host` so the deck reads as one thing.
+  Give every slide the same `:host` so the deck reads as one thing. Tokens all
+  slides share (`:root { --ink: #111 }`) can go in an optional
+  `project/tokens.css`.
 - Literal text, no scripts (they do not run). Charts are inline SVG or plain
   elements with inline styles.
 - Images go under `project/img/`, referenced as `img/name.png`.
@@ -59,4 +61,5 @@ files, `canvi publish deck --id ID`. To remove a slide pass
 publish is refused because the deck changed, pull again and redo your change.
 
 "This slide" means what the person selected:
-`canvi doc get ID users/<their login>/view`.
+`canvi doc get ID users/<their login>/view` gives the slide and the element:
+its text, `path`, `html`, `box` and computed `style`.
