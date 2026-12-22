@@ -64,7 +64,7 @@ html, body, #app { height: 100%; }
 .list .next[hidden] { display: none; }
 .thumb { aspect-ratio: 16 / 10; overflow: hidden; border-radius: 6px; background: var(--surface); box-shadow: 0 0 0 1px var(--line); transition: box-shadow .15s; }
 .item a:hover .thumb, .item a:focus-visible .thumb { box-shadow: 0 0 0 1px var(--muted); }
-.thumb iframe { width: 1024px; height: 640px; border: 0; background: #fff; transform: scale(calc(var(--w) / 1024)); transform-origin: 0 0; pointer-events: none; opacity: 0; transition: opacity .2s; }
+.thumb iframe { width: 1024px; height: 640px; border: 0; background: #fff; color-scheme: light dark; transform: scale(calc(var(--w) / 1024)); transform-origin: 0 0; pointer-events: none; opacity: 0; transition: opacity .2s; }
 .thumb iframe.in { opacity: 1; }
 .empty { padding: 40px 0; color: var(--muted); }
 
@@ -83,7 +83,7 @@ html, body, #app { height: 100%; }
 .linkbar { position: absolute; inset: 100% 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .linkbar a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-underline-offset: 3px; }
 .stage { flex: 1; min-height: 0; display: flex; }
-.frame { flex: 1; min-width: 0; border: 0; background: #fff; }
+.frame { flex: 1; min-width: 0; border: 0; background: #fff; color-scheme: light dark; }
 .rail { width: min(340px, 100%); overflow-y: auto; border-left: 1px solid var(--line); background: var(--bg); }
 .rail[hidden] { display: none; }
 .thread { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-bottom: 1px solid var(--line); }
