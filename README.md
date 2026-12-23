@@ -27,6 +27,11 @@ your Tailscale identity is your login.
 - **Chat with your machines.** The **Chat** rail starts a dedicated T3 thread
   on an online machine or sends another prompt to it. Chat history belongs to
   the artifact and is private to the person who started it.
+- **Do** starts a private page you can program in the browser. Choose a blank
+  page or start with a cellular simulation, mechanics experiment, research
+  comparison, math graph, animation or video edit. **Experiment lab** turns
+  a procedure into a materials list and lets you compare simulated trials
+  with your own checks. Open **Code** to adapt any page.
 - **Useful editors.** Sheets have range styling, alignment, number formats,
   fill colours, formula-aware fill down, row/column tools and CSV import.
   Documents hold image and video uploads, captions, sizing, and YouTube/Vimeo
