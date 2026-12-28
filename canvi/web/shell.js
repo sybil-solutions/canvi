@@ -476,11 +476,29 @@ async function viewer(id) {
     unserve()
   }
 
+// Allowlisted deep-link builders keyed by metaharness. Links are built here
+// from validated IDs so Canvi never renders an untrusted client URL.
+const HARNESS_LINKS = {
+  t3: sub => sub.env && sub.thread
+    ? { label: 'Open in T3', href: `https://app.t3.codes/threads/${encodeURIComponent(sub.env)}/${encodeURIComponent(sub.thread)}` }
+    : null,
+}
+const harnessLink = (subs, login) => {
+  for (let i = (subs?.length || 0) - 1; i >= 0; i--) {
+    const s = subs[i]
+    if (s.by !== login) continue
+    const link = HARNESS_LINKS[s.harness || 't3']?.(s)
+    if (link) return link
+  }
+  return null
+}
+
   function drawBar() {
     if (!view) return // an event can arrive before the first load has finished
     const old = view.v !== a.head
     document.title = a.title + ' · Canvi'
     const last = versions[0]?.actor?.host
+    const openHarness = harnessLink(a.subs, me.login)
     if (document.activeElement !== title) Object.assign(title, { value: a.title, size: Math.max(4, a.title.length), readOnly: !canEdit() })
     fill(tools,
       $('select', { title: 'Versions', onchange: e => load(+e.target.value === a.head ? 0 : +e.target.value) },
@@ -500,6 +518,7 @@ async function viewer(id) {
         $('div', { className: 'sheet menu' },
           $('button', { textContent: 'Tailnet backup', onclick: backups }),
           (!a.type || ['doc', 'sheet'].includes(a.type)) && $('button', { textContent: 'Static site publishing', onclick: publishSite }))),
+      openHarness && $('a', { className: 'open-harness', href: openHarness.href, target: '_blank', rel: 'noopener noreferrer', textContent: openHarness.label }),
         $('button', { className: railOpen && railMode === 'chat' ? 'on' : '', textContent: `Chat ${chatUnread || ''}`, hidden: !canEdit(), onclick: () => { const show = !(railOpen && railMode === 'chat'); railOpen = show; railMode = 'chat'; if (show) { chatUnread = 0; loadChat() }; drawBar(); drawRail() } }),
       $('button', { className: railOpen && railMode === 'comments' ? 'on' : '', textContent: `Comments ${threads.filter(t => !t.data.resolved).length || ''}`, onclick: () => { railOpen = !(railOpen && railMode === 'comments'); railMode = 'comments'; drawBar(); drawRail() } }),
       a.role === 'owner' && $('button', { className: 'go', textContent: 'Share', onclick: share }))
@@ -572,6 +591,7 @@ async function viewer(id) {
           } }))),
       threads.map(t => {
         const d = t.data, reply = $('input', { placeholder: 'Reply…' })
+        const lastSub = a.subs?.at(-1), canSend = !!(lastSub?.by && (!lastSub.harness || lastSub.harness === 't3'))
         const state = { requested: 'Waiting for the agent’s machine', delivered: 'Sent to the agent', failed: 'The agent’s machine could not deliver this. Send it again.' }[d.agent]
         return $('div', { className: 'thread' + (d.resolved ? ' done' : '') },
           d.anchor?.text && $('blockquote', { textContent: d.anchor.text, title: 'Show in page', onclick: () => post({ canvi: 'show', text: d.anchor.text }) }),
@@ -582,7 +602,7 @@ async function viewer(id) {
           $('div', { className: 'row' },
             $('button', { textContent: d.resolved ? 'Reopen' : 'Resolve', onclick: () => save(t, { ...d, resolved: !d.resolved }) }),
             $('span', { className: 'grow' }),
-            !d.resolved && canEdit() && $('button', { className: 'go', textContent: 'Send to agent', disabled: !a.subs?.at(-1)?.by, title: a.subs?.at(-1)?.by ? '' : 'No agent session has published this artifact', onclick: () => save(t, { ...d, agent: 'requested' }) })))
+            !d.resolved && canEdit() && $('button', { className: 'go', textContent: 'Send to agent', disabled: !canSend, title: canSend ? '' : 'No T3 agent session has published this artifact', onclick: () => save(t, { ...d, agent: 'requested' }) })))
       }))
   }
 

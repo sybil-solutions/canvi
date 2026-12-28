@@ -252,7 +252,7 @@ func (c *client) chatTarget(project string, artifact *view, host, login string) 
 	target := t3Target{Project: project, Provider: os.Getenv("CANVI_T3_PROVIDER"), Model: os.Getenv("CANVI_T3_MODEL")}
 	for i := len(artifact.Subs) - 1; i >= 0; i-- {
 		sub := artifact.Subs[i]
-		if sub.Host != host || sub.By != login || !nameRe.MatchString(sub.Thread) {
+		if sub.Host != host || sub.By != login || (sub.Harness != "" && sub.Harness != "t3") || !nameRe.MatchString(sub.Thread) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

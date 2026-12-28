@@ -150,7 +150,7 @@ remain are limits of the design, written down under
 
     cd canvi && go build -o canvi . && node test/e2e.mjs      # needs Node 22+ and chromium
 
-There are no unit tests. All 60 tests start the real server, drive it with the
+There are no unit tests. All 61 tests start the real server, drive it with the
 real command line as an agent would, and open real pages in headless Chromium
 as a person would. Only the `t3` command is replaced by a stub.
 

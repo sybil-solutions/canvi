@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +80,80 @@ func home(parts ...string) string {
 	return filepath.Join(append([]string{h}, parts...)...)
 }
 
+func detectActor() map[string]string {
+	host, _ := os.Hostname()
+	a := map[string]string{"host": host}
+	if h := strings.TrimSpace(os.Getenv("CANVI_HARNESS")); h != "" && nameRe.MatchString(h) {
+		a["harness"] = h
+	}
+	if t := os.Getenv("T3CODE_THREAD_ID"); t != "" {
+		a["thread"] = t
+		if a["harness"] == "" {
+			a["harness"] = "t3"
+		}
+	} else if a["harness"] == "" {
+		switch {
+		case os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "":
+			a["harness"], a["thread"] = "antigravity", os.Getenv("ANTIGRAVITY_CONVERSATION_ID")
+		case os.Getenv("CODEX_THREAD_ID") != "":
+			a["harness"], a["thread"] = "codex", os.Getenv("CODEX_THREAD_ID")
+		case os.Getenv("CLAUDECODE") != "":
+			a["harness"] = "claude-code"
+		case os.Getenv("OPENCODE") != "":
+			a["harness"] = "opencode"
+		}
+	}
+	return a
+}
+
+// t3Env asks T3 for the environment UUID of thread, parsed from thread.link
+// (https://app.t3.codes/threads/<env>/<thread>). Failures return "" so
+// publishing never blocks on T3.
+func t3Env(thread string) string {
+	bin := t3bin()
+	if bin == "" || !nameRe.MatchString(thread) {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "thread", "show", thread, "--messages", "0", "--json").Output()
+	if err != nil {
+		return ""
+	}
+	var resp struct {
+		Thread struct {
+			Link string `json:"link"`
+		} `json:"thread"`
+		Link string `json:"link"`
+	}
+	if json.Unmarshal(out, &resp) != nil {
+		return ""
+	}
+	link := resp.Thread.Link
+	if link == "" {
+		link = resp.Link
+	}
+	u, err := url.Parse(link)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) >= 3 && parts[0] == "threads" {
+		if env := strings.ToLower(parts[1]); uuidRe.MatchString(env) {
+			return env
+		}
+	}
+	return ""
+}
+
+func (c *client) withPublishEnv() {
+	if c.actor["harness"] == "t3" && c.actor["thread"] != "" && c.actor["env"] == "" {
+		if env := t3Env(c.actor["thread"]); env != "" {
+			c.actor["env"] = env
+		}
+	}
+}
+
 func newClient() *client {
 	u := os.Getenv("CANVI_URL")
 	if u == "" {
@@ -93,8 +168,7 @@ func newClient() *client {
 	if pu, err := url.Parse(u); err != nil || !(pu.Scheme == "https" || (pu.Scheme == "http" && (pu.Hostname() == "localhost" || net.ParseIP(pu.Hostname()).IsLoopback()))) {
 		die("refusing %q: the server address must be https, or http on this machine", u)
 	}
-	host, _ := os.Hostname()
-	return &client{strings.TrimRight(u, "/"), map[string]string{"host": host, "thread": os.Getenv("T3CODE_THREAD_ID")}}
+	return &client{strings.TrimRight(u, "/"), detectActor()}
 }
 
 // do sends one request. out may be nil, *[]byte for raw bytes, or a JSON target.
@@ -218,6 +292,7 @@ func main() {
 		newClient().edit(arg(0), arg(1), fl)
 	case "new":
 		c := newClient()
+		c.withPublishEnv()
 		var out struct {
 			Artifact     view
 			Instructions string
@@ -421,6 +496,7 @@ func (c *client) publish(src string, fl map[string][]string) {
 // commit posts a version and prints the result. A conflict explains who
 // moved the artifact and how to recover; it never overwrites.
 func (c *client) commit(id string, files map[string][]byte, q url.Values, fl map[string][]string) {
+	c.withPublishEnv()
 	if fl["force"] != nil {
 		q.Set("force", "1")
 	}
@@ -678,6 +754,9 @@ func t3bin() string {
 // the artifact hands it to that T3 thread as its next turn.
 func (c *client) node(project string) {
 	host := c.actor["host"]
+	// The node service acts for this machine, never as an individual agent thread
+	// that happened to be in the environment when `canvi node` was launched.
+	c.actor = map[string]string{"host": host}
 	if project == "" {
 		project = os.Getenv("CANVI_PROJECT")
 	}
@@ -717,7 +796,7 @@ func (c *client) node(project string) {
 				return
 			}
 			to := a.Subs[len(a.Subs)-1]
-			if to.Host != host || to.By != me.Login || !nameRe.MatchString(to.Thread) {
+			if to.Host != host || to.By != me.Login || (to.Harness != "" && to.Harness != "t3") || !nameRe.MatchString(to.Thread) {
 				return
 			}
 			tid := strings.TrimPrefix(p, "_comments/")
@@ -768,7 +847,7 @@ func (c *client) doctor() {
 	check("identity", me.Login != "", me.Login)
 	check("server's own address", me.URL == c.url, me.URL)
 	check("t3 command", t3bin() != "", t3bin())
-	if c.actor["thread"] != "" {
+	if c.actor["thread"] != "" && (c.actor["harness"] == "" || c.actor["harness"] == "t3") {
 		check("inside a T3 thread", true, c.actor["thread"])
 	} else {
 		fmt.Println("--   not in a T3 thread     fine for a shell; an agent's comments come back only to a T3 thread")

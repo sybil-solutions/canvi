@@ -253,6 +253,15 @@ func (sv *Server) show(m *Meta, login string, files bool) view {
 	}
 	if r < 4 {
 		c.Subs = nil
+	} else if len(c.Subs) > 0 {
+		subs := make([]Sub, len(c.Subs))
+		for i, s := range c.Subs {
+			if s.By != login {
+				s.Env = ""
+			}
+			subs[i] = s
+		}
+		c.Subs = subs
 	}
 	v := view{Meta: &c, URL: sv.url + "/a/" + m.ID}
 	for name, n := range rank {

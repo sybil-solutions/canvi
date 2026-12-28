@@ -35,10 +35,28 @@ const until = async (what, fn, ms = 8000) => {
 
 // canvi runs the CLI as one agent session: its own HOME (so its own memory of
 // what it has seen), its own T3 thread id, and optionally another tailnet user.
-function canvi(args, { thread = 'thread-a', user = '', fails = false } = {}) {
-  const home = join(tmp, 'home-' + thread)
+function canvi(args, { thread = 'thread-a', user = '', fails = false, env = {} } = {}) {
+  const home = join(tmp, 'home-' + (thread || 'human'))
   mkdirSync(home, { recursive: true })
-  const r = spawnSync(bin, args, { encoding: 'utf8', env: { ...process.env, HOME: home, CANVI_URL: url, T3CODE_THREAD_ID: thread, CANVI_USER: user } })
+  const r = spawnSync(bin, args, {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: home,
+      CANVI_URL: url,
+      CANVI_T3: '/bin/false',
+      T3CODE_CLI_PATH: '',
+      T3CODE_HOME: '',
+      CANVI_HARNESS: '',
+      ANTIGRAVITY_CONVERSATION_ID: '',
+      CODEX_THREAD_ID: '',
+      CLAUDECODE: '',
+      OPENCODE: '',
+      T3CODE_THREAD_ID: thread,
+      CANVI_USER: user,
+      ...env,
+    },
+  })
   if (!fails) assert.equal(r.status, 0, `canvi ${args.join(' ')}\n${r.stderr}`)
   else assert.notEqual(r.status, 0, `expected failure: canvi ${args.join(' ')}\n${r.stdout}`)
   return r.stdout + r.stderr
@@ -1461,6 +1479,76 @@ await test('tailnet backup: verified copies, retention and restore beside live d
   await p.eval(`document.querySelector('.backup-link').click()`)
   await p.waitFor(`document.querySelector('dialog[open]')?.textContent.includes('canvi backup')`)
   await p.close()
+})
+
+await test('open in T3: selective link, metaharness detection and publisher-only environment id', async () => {
+  const envId = 'f14dec8d-a347-435d-a6d1-e142e49386a6'
+  const threadId = 'mcp:thread-open-1'
+  const stub = file('t3envstub', `#!/bin/sh\nif [ "$1 $2" = "thread show" ]; then printf '{"thread":{"link":"https://app.t3.codes/threads/${envId}/%s"}}\n' "$3"; exit 0; fi\nexit 1\n`)
+  chmodSync(stub, 0o755)
+  const id = idOf(canvi(['publish', file('open-t3.html', '<title>Open T3</title><p>Hello</p>')], { thread: threadId, env: { CANVI_T3: stub } }))
+  canvi(['share', id, '--grant', 'guest@test=edit', '--grant', 'viewer@test=view'])
+
+  // Publisher sees harness + env; co-editor sees harness without env; viewer sees no subs.
+  const pubMeta = await (await http('GET', `/api/a/${id}`)).json()
+  assert.equal(pubMeta.subs.at(-1).harness, 't3')
+  assert.equal(pubMeta.subs.at(-1).env, envId)
+  const edMeta = await (await http('GET', `/api/a/${id}`, { headers: { 'X-Dev-User': 'guest@test' } })).json()
+  assert.equal(edMeta.subs.at(-1).harness, 't3')
+  assert.equal(edMeta.subs.at(-1).env, undefined)
+  const viewMeta = await (await http('GET', `/api/a/${id}`, { headers: { 'X-Dev-User': 'viewer@test' } })).json()
+  assert.equal(viewMeta.subs, undefined)
+
+  // env is never exposed on Version.Actor via /v or 409 Conflict.
+  const vs = await (await http('GET', `/api/a/${id}/v`, { headers: { 'X-Dev-User': 'guest@test' } })).json()
+  assert.equal(vs[0].actor.harness, 't3')
+  assert.equal(vs[0].actor.env, undefined)
+  const conflict = await http('POST', `/api/a/${id}/v?base=0`, { headers: { 'X-Dev-User': 'guest@test', 'Content-Type': 'application/json' }, body: '{"files":{}}' })
+  assert.equal(conflict.status, 409)
+  assert.equal((await conflict.json()).actor?.env, undefined)
+
+  // Re-publishing from the same T3 thread when t3 is unavailable preserves the recorded env.
+  canvi(['publish', file('open-t3.html', '<title>Open T3</title><p>Updated</p>'), '--id', id], { thread: threadId })
+  assert.equal((await (await http('GET', `/api/a/${id}`)).json()).subs.at(-1).env, envId)
+
+  // Invalid (non-UUID) env is silently dropped without failing publish.
+  const bad = await http('POST', `/api/a/${id}/v?force=1`, {
+    headers: { 'X-Dev-User': 'guest@test', 'X-Canvi-Actor': JSON.stringify({ host: hostname(), thread: 'guest-t', harness: 't3', env: 'not-a-uuid' }), 'Content-Type': 'application/json' },
+    body: '{"files":{}}',
+  })
+  assert.equal(bad.status, 200)
+  assert.equal((await (await http('GET', `/api/a/${id}`, { headers: { 'X-Dev-User': 'guest@test' } })).json()).subs.at(-1).env, undefined)
+
+  // Browser: publisher gets Open in T3 with exact encoded href; co-editor does not.
+  const p = await browser.open(`${url}/a/${id}`)
+  await p.waitFor(`!!document.querySelector('.open-harness')`)
+  const link = await p.eval(`(() => { const a = document.querySelector('.open-harness'); return { text: a.textContent, href: a.getAttribute('href'), target: a.target, rel: a.rel } })()`)
+  assert.deepEqual(link, {
+    text: 'Open in T3',
+    href: `https://app.t3.codes/threads/${envId}/${encodeURIComponent(threadId)}`,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+  })
+  await p.close()
+  const g = await browser.open(`${url}/a/${id}`, { 'X-Dev-User': 'guest@test' })
+  await g.waitFor(`!!document.querySelector('.top .title')`)
+  assert.equal(await g.eval(`!!document.querySelector('.open-harness')`), false)
+  await g.close()
+
+  // Non-T3 harness publish records harness metadata and hides Open in T3 and Send to agent.
+  const nonT3 = idOf(canvi(['publish', file('non-t3.html', '<title>Other harness</title><p>Hi</p>')], { thread: '', env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-conv-1' } }))
+  const nonT3Meta = await (await http('GET', `/api/a/${nonT3}`)).json()
+  assert.equal(nonT3Meta.subs.at(-1).harness, 'antigravity')
+  assert.equal(nonT3Meta.subs.at(-1).thread, 'agy-conv-1')
+  assert.equal(nonT3Meta.subs.at(-1).env, undefined)
+  canvi(['comment', 'add', nonT3, 'Check button'], { thread: '' })
+  const np = await browser.open(`${url}/a/${nonT3}`)
+  await np.waitFor(`!!document.querySelector('.top .title')`)
+  assert.equal(await np.eval(`!!document.querySelector('.open-harness')`), false)
+  await np.eval(`[...document.querySelectorAll('.tools button')].find(b => b.textContent.trim().startsWith('Comments')).click()`)
+  await np.waitFor(`[...document.querySelectorAll('.rail button')].some(b => b.textContent === 'Send to agent')`)
+  assert.equal(await np.eval(`[...document.querySelectorAll('.rail button')].find(b => b.textContent === 'Send to agent').disabled`), true)
+  await np.close()
 })
 
 if (failed && cp) console.log('editor status: ' + (await status().catch(() => '?')) + '\nconsole:\n' + cp.logs.join('\n'))

@@ -20,7 +20,7 @@ Nine things, and everything else is made of them:
 | **Grant** | owner, `private` or `tailnet`, and per-person roles: view, comment, interact, edit |
 | **Layer** | a version may sit on another artifact's version; that is all a *type* is |
 | **Token** | a signed, expiring address under which one version's files are served |
-| **Sub** | which agent session last published, so comments know where to go |
+| **Sub** | which agent session and harness last published, so comments know where to go and its publisher can open it in T3 |
 
 Five types ship with it. Each is a page of its own, using the same API as any
 published page: `design` (artboards, edited in place), `slides` (the design
@@ -114,8 +114,10 @@ in the instructions file the harness reads at the start of each session
   `CANVI_PROJECT`, `CANVI_T3_PROVIDER` and `CANVI_T3_MODEL` override this.
   Provider and model apply together; use ids from that machine's T3 settings.
 - An agent in a T3 thread runs `canvi publish`. The command reads
-  `T3CODE_THREAD_ID` and records (machine, thread, who published) on the
-  artifact.
+  `T3CODE_THREAD_ID`, asks T3 for the thread's environment id, and records
+  (machine, thread, harness, environment, who published) on the artifact. The
+  viewer then shows **Open in T3** directly to the publisher, with no `canvi
+  node` required, and hides it on artifacts published from other harnesses.
 - The agent opens the URL beside the thread with T3's `preview_open`.
 - A person comments in the viewer and presses **Send to agent**.
 - `canvi node` on the machine that published sees the event and runs
@@ -138,7 +140,10 @@ the agent reads comments with `canvi comment ls`.
   the API, in the event stream and at its content address. Withdrawing access
   takes effect on the next request: a content link is not a key.
 - **You are told what your role needs.** Only the owner sees who else an
-  artifact is shared with; only editors see where its agent runs.
+  artifact is shared with; only editors see where its agent runs; and a T3
+  environment id is shown only to the person who published from that thread.
+  **Open in T3** links are constructed in the browser from validated IDs
+  against `https://app.t3.codes`, never from a client-supplied URL.
 - **A published page is untrusted code.** It is served with
   `Content-Security-Policy: sandbox`, so it has no origin: no cookies, no
   storage, no access to the Canvi API or to other artifacts. Its policy allows
@@ -248,7 +253,7 @@ Not tested: browsers other than Chromium, a real `tailscale serve` in front
 
     go build -o canvi . && node test/e2e.mjs      # needs Node 22+ and chromium
 
-There are no unit tests. Every one of the 60 tests starts the real server, drives it with
+There are no unit tests. Every one of the 61 tests starts the real server, drives it with
 the real command line as an agent would, and opens real pages in headless
 Chromium as a person would. Only the `t3` command is replaced by a stub.
 

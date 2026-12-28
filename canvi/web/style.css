@@ -71,6 +71,8 @@ html, body, #app { height: 100%; }
 /* Always one row. Where it is narrow, everything but the title goes into a menu at each end. */
 .top { position: relative; z-index: 4; display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .top button { flex: none; }
+.top .open-harness { flex: none; display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); color: inherit; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.top .open-harness:hover { background-color: var(--surface); }
 .top select { min-width: 0; max-width: 32ch; }
 .top .dim { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top .sheet { left: auto; min-width: 140px; }
@@ -151,7 +153,7 @@ html, body, #app { height: 100%; }
   .top .more { display: grid; }
   .tools { display: none; position: absolute; top: calc(100% + 6px); right: 8px; width: min(280px, calc(100% - 16px)); flex-direction: column; gap: 8px; padding: 8px; border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line), 0 12px 32px rgba(0, 0, 0, .5); }
   .top.open .tools { display: flex; }
-  .tools button, .tools select { height: 40px; max-width: none; }
+  .tools button, .tools select, .tools .open-harness { height: 40px; max-width: none; }
   .tools .grow, .linkbar .dim { display: none; }
   .tools .sheet { position: static; margin-top: 6px; padding: 0; box-shadow: none; }
 }

@@ -27,7 +27,9 @@ canvi publish report.html --msg "First draft"
 
 It prints `id`, `version` and `url`. Give the person the URL. If your harness
 has a tool that opens a URL beside the conversation (in T3 Code:
-`preview_open`), and the person asked to see it, open it there.
+`preview_open`), and the person asked to see it, open it there. Publishing from
+a T3 thread also records it on the artifact so the person gets an **Open in T3**
+link in the viewer automatically.
 
 The page:
 

@@ -48,6 +48,7 @@ var (
 	errInvalid  = errors.New("invalid")
 	segRe       = regexp.MustCompile(`^[A-Za-z0-9_~:@+-][A-Za-z0-9_.~:@+ -]{0,199}$`)
 	nameRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$`) // a host or thread name: never an option, never two words
+	uuidRe      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 type File struct {
@@ -66,12 +67,15 @@ type Version struct {
 	Files map[string]File   `json:"files"`
 }
 
-// Sub routes "send to agent" back to the agent session that published. By is
-// who published: a machine only delivers to threads its own person named.
+// Sub routes "send to agent" back to the agent session that published, and
+// lets its publisher open that session in its harness. By is who published:
+// a machine only delivers to threads its own person named.
 type Sub struct {
-	Host   string `json:"host"`
-	Thread string `json:"thread"`
-	By     string `json:"by"`
+	Host    string `json:"host"`
+	Thread  string `json:"thread"`
+	By      string `json:"by"`
+	Harness string `json:"harness,omitempty"`
+	Env     string `json:"env,omitempty"`
 }
 
 type Meta struct {
@@ -353,7 +357,14 @@ func (s *Store) Commit(id string, c Commit) (*Version, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &Version{N: m.Head + 1, Time: time.Now().UTC(), By: c.By, Actor: c.Actor, Msg: c.Msg,
+	// Keep env out of Version.Actor so GET /api/a/{id}/v and 409 conflicts
+	// never expose a publisher's T3 environment id to co-editors.
+	var actor map[string]string
+	if len(c.Actor) > 0 {
+		actor = maps.Clone(c.Actor)
+		delete(actor, "env")
+	}
+	v := &Version{N: m.Head + 1, Time: time.Now().UTC(), By: c.By, Actor: actor, Msg: c.Msg,
 		Base: c.Layer, Caps: c.Caps, Files: map[string]File{}}
 	if m.Head > 0 {
 		prev, err := s.Version(id, m.Head)
@@ -387,13 +398,26 @@ func (s *Store) Commit(id string, c Commit) (*Version, error) {
 	}
 	m.Head, m.Updated = v.N, v.Time
 	if h, t := c.Actor["host"], c.Actor["thread"]; h != "" && t != "" {
+		harness := c.Actor["harness"]
+		if harness == "" {
+			harness = "t3" // older CLIs only sent a thread id from T3
+		}
+		env := strings.ToLower(c.Actor["env"])
+		if harness != "t3" || !uuidRe.MatchString(env) {
+			env = ""
+		}
+		sub := Sub{Host: h, Thread: t, By: c.By, Harness: harness, Env: env}
 		subs := []Sub{} // the latest publisher goes last: that is who comments are sent to
 		for _, x := range m.Subs {
-			if x != (Sub{h, t, c.By}) {
-				subs = append(subs, x)
+			if x.Host == h && x.Thread == t && x.By == c.By {
+				if sub.Env == "" {
+					sub.Env = x.Env
+				}
+				continue
 			}
+			subs = append(subs, x)
 		}
-		m.Subs = append(subs, Sub{h, t, c.By})
+		m.Subs = append(subs, sub)
 	}
 	return v, s.saveMeta(m, "version", c.By)
 }
