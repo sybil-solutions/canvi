@@ -15,14 +15,29 @@ body { display: grid; grid-template: auto 1fr / 1fr 260px; background: var(--gro
 #view { position: relative; overflow: hidden; touch-action: none; background-image: radial-gradient(rgba(255, 255, 255, .09) 1px, transparent 1px); background-size: 20px 20px; cursor: grab; }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .board { position: absolute; }
-.label { position: absolute; left: 0; bottom: 100%; padding: 0 0 5px; white-space: nowrap; color: var(--muted); font-size: 12px; cursor: move; user-select: none; }
+.label { position: absolute; left: 0; bottom: 100%; padding: 0 0 .5em; white-space: nowrap; color: var(--muted); font-size: 12px; cursor: move; user-select: none; }
 .surface { box-shadow: 0 0 0 1px var(--line), 0 12px 32px rgba(0, 0, 0, .5); cursor: default; }
 .note { position: absolute; cursor: move; white-space: pre-wrap; transform-origin: 0 0; }
 .sticky { padding: 10px; border-radius: 2px; color: #1d1c19; box-shadow: 0 3px 8px rgba(0, 0, 0, .18); font-size: 14px; }
 .sticky.yellow { background: #fde68a; } .sticky.gray { background: #d6d3d1; } .sticky.blue { background: #bfdbfe; } .sticky.green { background: #bbf7d0; } .sticky.pink { background: #fbcfe8; }
 .title1 { font-size: 72px; font-weight: 700; line-height: 1; white-space: nowrap; }
+.board.active > .label { color: var(--text); font-weight: 600; }
+.label:hover { color: var(--text); }
+#hover { position: absolute; pointer-events: none; box-shadow: 0 0 0 1px var(--muted); z-index: 4; }
 /* Two rings, light inside dark, so the selection shows on any artwork. */
 #pick { position: absolute; pointer-events: none; box-shadow: 0 0 0 2px var(--accent); outline: 2px solid var(--ground); outline-offset: 2px; z-index: 5; }
+/* The selected artboard's handles and size sit over the canvas, so they keep their size on screen. */
+#board-box { position: absolute; pointer-events: none; z-index: 6; }
+[data-edge] { position: absolute; pointer-events: auto; touch-action: none; }
+[data-edge=n], [data-edge=s] { left: 8px; right: 8px; height: 10px; cursor: ns-resize; }
+[data-edge=e], [data-edge=w] { top: 8px; bottom: 8px; width: 10px; cursor: ew-resize; }
+[data-edge*=n] { top: -5px; } [data-edge*=s] { bottom: -5px; } [data-edge*=e] { right: -5px; } [data-edge*=w] { left: -5px; }
+[data-edge=nw], [data-edge=se] { cursor: nwse-resize; } [data-edge=ne], [data-edge=sw] { cursor: nesw-resize; }
+[data-edge].corner { width: 10px; height: 10px; border-radius: 2px; background: var(--ground); border: 2px solid var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, .6); }
+.pill { position: absolute; left: 50%; top: calc(100% + 10px); transform: translateX(-50%); width: max-content; display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 6px; background: var(--bg); box-shadow: 0 0 0 1px var(--line), 0 4px 12px rgba(0, 0, 0, .45); pointer-events: auto; color: var(--muted); font: 11px ui-monospace, monospace; }
+.pill input { width: 6ch; height: 22px; padding: 0; text-align: center; color: var(--text); } .pill input:not(:focus) { border-color: transparent; } .pill input:hover { background: var(--surface); }
+.pill .lock { width: 22px; height: 22px; border-radius: 4px; } .pill .lock:not(.on) { box-shadow: none; }
+.lock { padding: 0; display: grid; place-items: center; color: var(--muted); } .lock.on { color: var(--text); }
 #panel { overflow-y: auto; border-left: 1px solid var(--line); background: var(--bg); padding: 14px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
 #panel h4 { margin: 8px 0 0; font-size: 12px; font-weight: 500; color: var(--muted); overflow-wrap: anywhere; }
 #panel p { margin: 0; color: var(--muted); }
@@ -32,6 +47,14 @@ body { display: grid; grid-template: auto 1fr / 1fr 260px; background: var(--gro
 .field select { width: 100%; min-width: 0; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line); }
 .field textarea { font: 12px ui-monospace, monospace; resize: vertical; }
 .row { display: flex; flex-wrap: wrap; gap: 6px; }
+.dims { display: grid; grid-template-columns: 1fr 28px; gap: 6px; } .dims .lock { grid-area: 1 / 2 / 3; height: auto; }
+.presets button, .chips button { height: 24px; padding: 0 7px; font-size: 12px; }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+.crumbs button { height: 22px; padding: 0 6px; font-size: 11px; color: var(--muted); box-shadow: none; }
+.crumbs button.on { color: var(--text); }
+.crumbs span { color: var(--line); font-size: 11px; }
+.color-in { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.color-in input[type=color] { flex: none; width: 26px; height: 26px; padding: 2px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); cursor: pointer; }
 body.readonly { grid-template-columns: 1fr 0; } body.readonly #panel { display: none; }
 body.readonly #add-board, body.readonly #add-note { display: none; }
 body.readonly .surface { cursor: pointer; } body.readonly .label, body.readonly .note { cursor: default; }
@@ -68,7 +91,10 @@ body.readonly .surface { cursor: pointer; } body.readonly .label, body.readonly 
   <button id="out" aria-label="Zoom out">−</button><span id="zoom">100%</span><button id="in" aria-label="Zoom in">+</button>
   <button id="fit">Fit</button>
 </div>
-<div id="view"><div id="world"></div><div id="pick" hidden></div></div>
+<div id="view"><div id="world"></div><div id="hover" hidden></div><div id="pick" hidden></div><div id="board-box" hidden>
+  <i data-edge="n"></i><i data-edge="e"></i><i data-edge="s"></i><i data-edge="w"></i><i data-edge="nw" class="corner"></i><i data-edge="ne" class="corner"></i><i data-edge="se" class="corner"></i><i data-edge="sw" class="corner"></i>
+  <div class="pill"><input id="size-w" inputmode="numeric" aria-label="Width"><span>×</span><input id="size-h" inputmode="numeric" aria-label="Height"><button class="lock" title="Lock aspect ratio"></button></div>
+</div></div>
 <aside id="panel"></aside>
 <div id="player" hidden>
   <div id="phud">
